@@ -17,21 +17,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Restore project from recovered archive
+      - name: Restore project outside repository workspace
         shell: pwsh
         run: |
-          $archive = "BLP_Laboratory_Updated_4.zip"
-          if (!(Test-Path $archive)) { throw "Upload source archive to $archive first." }
-          New-Item -ItemType Directory -Force build-src | Out-Null
-          Expand-Archive -LiteralPath $archive -DestinationPath build-src -Force
-          if (!(Test-Path "build-src/Cargo.toml")) { throw "Cargo.toml missing." }
-          if (!(Test-Path "build-src/src/main.rs")) { throw "src/main.rs missing." }
-          if (!(Test-Path "build-src/gui/blp_laboratory.pyw")) { throw "GUI entrypoint missing." }
+          $src = Join-Path $env:RUNNER_TEMP "blp-src"
+          New-Item -ItemType Directory -Force $src | Out-Null
+          Expand-Archive -LiteralPath "BLP_Laboratory_Updated_4.zip" -DestinationPath $src -Force
+          if (!(Test-Path (Join-Path $src "Cargo.toml"))) { throw "Cargo.toml missing from archive root." }
+          if (!(Test-Path (Join-Path $src "src/main.rs"))) { throw "src/main.rs missing from archive." }
+          if (!(Test-Path (Join-Path $src "gui/blp_laboratory.pyw"))) { throw "GUI entrypoint missing from archive." }
+          "BLP_SOURCE=$src" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Test and build Rust core
-        working-directory: build-src
+        shell: pwsh
         run: |
+          Set-Location $env:BLP_SOURCE
           cargo test --release
           cargo build --release
       - name: Set up Python
@@ -39,30 +40,31 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install GUI dependencies
-        working-directory: build-src
         shell: pwsh
         run: |
+          Set-Location $env:BLP_SOURCE
           python -m pip install --upgrade pip
-          $req = Get-Content "gui/requirements.txt" -Raw
+          $reqPath = Join-Path $env:BLP_SOURCE "gui/requirements.txt"
+          $req = Get-Content $reqPath -Raw
           $req = $req.Replace('\n', [Environment]::NewLine)
-          Set-Content "gui/requirements.txt" $req
-          python -m pip install -r gui/requirements.txt
+          Set-Content $reqPath $req
+          python -m pip install -r $reqPath
           python -m pip install pyinstaller
       - name: Package standalone GUI and Rust core
-        working-directory: build-src
         shell: pwsh
         run: |
+          Set-Location $env:BLP_SOURCE
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item target/release/blp1_open.exe package/
-          pyinstaller --noconfirm --clean --onefile --windowed --name BLP-Laboratory --add-binary "target/release/blp1_open.exe;gui" gui/blp_laboratory.pyw
+          pyinstaller --noconfirm --clean --onefile --windowed --name BLP-Laboratory --add-binary "target/release/blp1_open.exe;." gui/blp_laboratory.pyw
           Copy-Item dist/BLP-Laboratory.exe package/
           if (Test-Path "gui/sample_texture.blp") { Copy-Item gui/sample_texture.blp package/ }
           @"
           BLP Laboratory — Windows x64
-          Start: BLP-Laboratory.exe
-          Python and Rust do not need to be installed on target PC.
+          Запуск: BLP-Laboratory.exe
+          Python и Rust устанавливать не нужно.
           "@ | Set-Content package/README.txt -Encoding UTF8
-          Compress-Archive -Path package/* -DestinationPath ../BLP-Laboratory-Windows-x64.zip -Force
+          Compress-Archive -Path package/* -DestinationPath (Join-Path $env:GITHUB_WORKSPACE "BLP-Laboratory-Windows-x64.zip") -Force
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -71,7 +73,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/blp-lab-v*')
+        if: startsWith(github.ref, 'refs/tags/blp-lab-v')
         uses: softprops/action-gh-release@v3
         with:
           name: BLP Laboratory release
