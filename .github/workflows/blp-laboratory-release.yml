@@ -3,7 +3,7 @@ name: BLP Laboratory Windows Release
 on:
   push:
     paths:
-      - "recovery/BLP_Laboratory_Updated_4.zip"
+      - "BLP_Laboratory_Updated_4.zip"
       - ".github/workflows/blp-laboratory-release.yml"
     branches: ["release/blp-lab-windows-packaging"]
     tags: ["blp-lab-v*"]
@@ -20,7 +20,7 @@ jobs:
       - name: Restore project from recovered archive
         shell: pwsh
         run: |
-          $archive = "recovery/BLP_Laboratory_Updated_4.zip"
+          $archive = "BLP_Laboratory_Updated_4.zip"
           if (!(Test-Path $archive)) { throw "Upload source archive to $archive first." }
           New-Item -ItemType Directory -Force build-src | Out-Null
           Expand-Archive -LiteralPath $archive -DestinationPath build-src -Force
