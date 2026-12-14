@@ -26,6 +26,7 @@ jobs:
           if (!(Test-Path (Join-Path $src "Cargo.toml"))) { throw "Cargo.toml missing from archive root." }
           if (!(Test-Path (Join-Path $src "src/main.rs"))) { throw "src/main.rs missing from archive." }
           if (!(Test-Path (Join-Path $src "gui/blp_laboratory.pyw"))) { throw "GUI entrypoint missing from archive." }
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE "gui/blp_laboratory.pyw") (Join-Path $src "gui/blp_laboratory.pyw") -Force
           "BLP_SOURCE=$src" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -44,10 +45,7 @@ jobs:
         run: |
           Set-Location $env:BLP_SOURCE
           python -m pip install --upgrade pip
-          $reqPath = Join-Path $env:BLP_SOURCE "gui/requirements.txt"
-          $req = Get-Content $reqPath -Raw
-          $req = $req.Replace('\n', [Environment]::NewLine)
-          Set-Content $reqPath $req
+          $reqPath = Join-Path $env:GITHUB_WORKSPACE "gui/requirements.txt"
           python -m pip install -r $reqPath
           python -m pip install pyinstaller
       - name: Package standalone GUI and Rust core
