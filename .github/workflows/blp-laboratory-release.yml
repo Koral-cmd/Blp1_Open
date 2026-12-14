@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "BLP_Laboratory_Updated_4.zip"
+      - "gui/**"
       - ".github/workflows/blp-laboratory-release.yml"
     branches: ["release/blp-lab-windows-packaging"]
     tags: ["blp-lab-v*"]
