@@ -2,7 +2,6 @@ name: BLP Laboratory Windows Release
 
 on:
   push:
-    branches: ["release/blp-lab-windows-packaging"]
     tags: ["blp-lab-v*"]
   workflow_dispatch:
 
@@ -40,8 +39,6 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/blp1_open.exe dist/
           pyinstaller --noconfirm --clean --onefile --windowed --name "BLP-Laboratory" --add-binary "target/release/blp1_open.exe;." gui/blp_laboratory.pyw
-          Copy-Item dist/BLP-Laboratory.exe . -ErrorAction SilentlyContinue
-          Copy-Item dist/BLP-Laboratory.exe . -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item dist/BLP-Laboratory.exe package/
           Copy-Item dist/blp1_open.exe package/
