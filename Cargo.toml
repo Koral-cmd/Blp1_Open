@@ -1,0 +1,15 @@
+[package]
+name = "blp1_open"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga"] }
+jpeg-decoder = "0.3"
+color_quant = "1"
+clap = { version = "4", features = ["derive"] }
+
+# BLP2 parser/encoder and DDS texture codec.
+image-blp = "1.2"
+image24 = { package = "image", version = "0.24.9", default-features = false, features = ["png", "jpeg", "bmp", "tga"] }
+dds = "0.2"
