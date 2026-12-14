@@ -1,0 +1,68 @@
+name: BLP Laboratory Windows Release
+
+on:
+  push:
+    branches: ["release/blp-lab-windows-packaging"]
+    tags: ["blp-lab-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source tree
+        shell: pwsh
+        run: |
+          if (!(Test-Path "src/main.rs")) { throw "Rust codec source src/main.rs is missing from this branch." }
+          if (!(Test-Path "gui/blp_laboratory.pyw")) { throw "GUI source gui/blp_laboratory.pyw is missing from this branch." }
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Check and test Rust core
+        run: |
+          cargo fmt --all -- --check
+          cargo test --release
+      - name: Build Rust core
+        run: cargo build --release
+      - name: Set up Python for bundling the GUI
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bundle GUI with embedded Python runtime
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path "gui/requirements.txt") { python -m pip install -r gui/requirements.txt }
+          python -m pip install pyinstaller
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/blp1_open.exe dist/
+          pyinstaller --noconfirm --clean --onefile --windowed --name "BLP-Laboratory" --add-binary "target/release/blp1_open.exe;." gui/blp_laboratory.pyw
+          Copy-Item dist/BLP-Laboratory.exe . -ErrorAction SilentlyContinue
+          Copy-Item dist/BLP-Laboratory.exe . -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item dist/BLP-Laboratory.exe package/
+          Copy-Item dist/blp1_open.exe package/
+          if (Test-Path "gui/sample_texture.blp") { Copy-Item gui/sample_texture.blp package/ }
+          @"
+          BLP Laboratory — Windows x64
+          Запуск: BLP-Laboratory.exe
+          Python и Rust устанавливать не нужно.
+          Rust core: blp1_open.exe (для CLI и диагностики).
+          "@ | Set-Content package/README.txt -Encoding UTF8
+          Compress-Archive -Path package/* -DestinationPath BLP-Laboratory-Windows-x64.zip
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLP-Laboratory-Windows-x64
+          path: BLP-Laboratory-Windows-x64.zip
+          retention-days: 30
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/blp-lab-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: BLP Laboratory ${{ github.ref_name }}
+          generate_release_notes: true
+          files: BLP-Laboratory-Windows-x64.zip
