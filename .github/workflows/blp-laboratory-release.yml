@@ -56,9 +56,10 @@ jobs:
           Set-Location $env:BLP_SOURCE
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item target/release/blp1_open.exe package/
-          pyinstaller --noconfirm --clean --onefile --windowed --name BLP-Laboratory --add-binary "target/release/blp1_open.exe;." gui/blp_laboratory.pyw
+          pyinstaller --noconfirm --clean --onefile --windowed --name BLP-Laboratory --icon assets/BLP-Laboratory.ico --add-data "assets;assets" --add-binary "target/release/blp1_open.exe;." gui/blp_laboratory.pyw
           Copy-Item dist/BLP-Laboratory.exe package/
           if (Test-Path "gui/sample_texture.blp") { Copy-Item gui/sample_texture.blp package/ }
+          Copy-Item assets/BLP-Laboratory.ico package/
           @"
           BLP Laboratory — Windows x64
           Запуск: BLP-Laboratory.exe
