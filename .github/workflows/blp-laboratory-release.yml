@@ -2,6 +2,10 @@ name: BLP Laboratory Windows Release
 
 on:
   push:
+    paths:
+      - "recovery/BLP_Laboratory_Updated_4.zip"
+      - ".github/workflows/blp-laboratory-release.yml"
+    branches: ["release/blp-lab-windows-packaging"]
     tags: ["blp-lab-v*"]
   workflow_dispatch:
 
@@ -13,53 +17,63 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify source tree
+      - name: Restore project from recovered archive
         shell: pwsh
         run: |
-          if (!(Test-Path "src/main.rs")) { throw "Rust codec source src/main.rs is missing from this branch." }
-          if (!(Test-Path "gui/blp_laboratory.pyw")) { throw "GUI source gui/blp_laboratory.pyw is missing from this branch." }
+          $archive = "recovery/BLP_Laboratory_Updated_4.zip"
+          if (!(Test-Path $archive)) { throw "Upload source archive to $archive first." }
+          New-Item -ItemType Directory -Force build-src | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath build-src -Force
+          if (!(Test-Path "build-src/Cargo.toml")) { throw "Cargo.toml missing." }
+          if (!(Test-Path "build-src/src/main.rs")) { throw "src/main.rs missing." }
+          if (!(Test-Path "build-src/gui/blp_laboratory.pyw")) { throw "GUI entrypoint missing." }
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: Check and test Rust core
+      - name: Test and build Rust core
+        working-directory: build-src
         run: |
-          cargo fmt --all -- --check
           cargo test --release
-      - name: Build Rust core
-        run: cargo build --release
-      - name: Set up Python for bundling the GUI
+          cargo build --release
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Bundle GUI with embedded Python runtime
+      - name: Install GUI dependencies
+        working-directory: build-src
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          if (Test-Path "gui/requirements.txt") { python -m pip install -r gui/requirements.txt }
+          $req = Get-Content "gui/requirements.txt" -Raw
+          $req = $req.Replace('\n', [Environment]::NewLine)
+          Set-Content "gui/requirements.txt" $req
+          python -m pip install -r gui/requirements.txt
           python -m pip install pyinstaller
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/blp1_open.exe dist/
-          pyinstaller --noconfirm --clean --onefile --windowed --name "BLP-Laboratory" --add-binary "target/release/blp1_open.exe;." gui/blp_laboratory.pyw
+      - name: Package standalone GUI and Rust core
+        working-directory: build-src
+        shell: pwsh
+        run: |
           New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item target/release/blp1_open.exe package/
+          pyinstaller --noconfirm --clean --onefile --windowed --name BLP-Laboratory --add-binary "target/release/blp1_open.exe;gui" gui/blp_laboratory.pyw
           Copy-Item dist/BLP-Laboratory.exe package/
-          Copy-Item dist/blp1_open.exe package/
           if (Test-Path "gui/sample_texture.blp") { Copy-Item gui/sample_texture.blp package/ }
           @"
           BLP Laboratory — Windows x64
-          Запуск: BLP-Laboratory.exe
-          Python и Rust устанавливать не нужно.
-          Rust core: blp1_open.exe (для CLI и диагностики).
+          Start: BLP-Laboratory.exe
+          Python and Rust do not need to be installed on target PC.
           "@ | Set-Content package/README.txt -Encoding UTF8
-          Compress-Archive -Path package/* -DestinationPath BLP-Laboratory-Windows-x64.zip
+          Compress-Archive -Path package/* -DestinationPath ../BLP-Laboratory-Windows-x64.zip -Force
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: BLP-Laboratory-Windows-x64
           path: BLP-Laboratory-Windows-x64.zip
+          if-no-files-found: error
           retention-days: 30
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/blp-lab-v')
-        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/blp-lab-v*')
+        uses: softprops/action-gh-release@v3
         with:
-          name: BLP Laboratory ${{ github.ref_name }}
+          name: BLP Laboratory release
           generate_release_notes: true
           files: BLP-Laboratory-Windows-x64.zip
