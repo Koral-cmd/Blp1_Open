@@ -1,7 +1,8 @@
 import sys,struct,re
 from cutout import CutoutJob
 from mpq import Archive,display,import_copy,PSEUDO
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer,QSignalBlocker,QSettings
+from PySide6.QtGui import QShortcut,QKeySequence
 from textures import decode,encode,batch_convert
 from pathlib import Path
 from io import BytesIO
@@ -382,13 +383,21 @@ class Window(QMainWindow):
   ico=RES/"assets"/"BLP-Laboratory.ico"
   if ico.exists(): self.setWindowIcon(QIcon(str(ico)))
   self.path=None; self.im=None; self.original=None; self.meta={}; self.alpha_mode=False; self.zoom=1
-  self.build(); self.setStyleSheet(STYLE)
+  self.edits={}
+  self.levels={}
+  self.level=0
+  self.settings=QSettings("BLP Laboratory","Glass")
+  self.build()
+  self.glass_changed(self.glass.value())
+  QShortcut(QKeySequence("F11"),self,activated=self.full_view)
+  QShortcut(QKeySequence("Ctrl+W"),self,activated=lambda:self.close_document(self.docs.currentIndex()))
+  QShortcut(QKeySequence("Ctrl+Tab"),self,activated=lambda:self.docs.setCurrentIndex((self.docs.currentIndex()+1)%max(1,self.docs.count())))
  def panel(self,name):
   f=QFrame(); f.setObjectName("panel"); l=QVBoxLayout(f); l.setContentsMargins(14,14,14,14); t=QLabel(name); t.setObjectName("section"); l.addWidget(t); return f
  def build(self):
   root=GlassBackdrop(); self.setCentralWidget(root); v=QVBoxLayout(root); v.setContentsMargins(18,16,18,14); v.setSpacing(12)
   head=QFrame(); head.setObjectName("glass"); h=QHBoxLayout(head); h.setContentsMargins(18,12,18,12)
-  mark=QLabel("◈"); mark.setPixmap(self.windowIcon().pixmap(46,46)); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III  /  TEXTURE WORKSPACE"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS EDITION"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
+  mark=QLabel("◈"); mark.setPixmap(self.windowIcon().pixmap(46,46)); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS EDITION"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
   for name,action,options in [
    ("Импорт",self.open_file,[("Файл…",self.open_file),("Папка…",self.open_folder),("Карта Warcraft III…",self.open_map)]),
    ("Экспорт",self.convert,[("Текущая текстура…",self.convert),("Экспорт PNG…",self.export_png),("Пакетная конвертация…",self.batch)])]:
@@ -408,14 +417,26 @@ class Window(QMainWindow):
   self.view.addItems(["2D • Текстура","3D • Куб","3D • Сфера"])
   self.view.currentIndexChanged.connect(self.switch_view)
   split=QSplitter(Qt.Horizontal); split.setHandleWidth(12); v.addWidget(split,1)
-  left=self.panel("БИБЛИОТЕКА ФАЙЛОВ"); ll=left.layout(); self.files=QListWidget(); self.files.setIconSize(QSize(48,48)); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
-  center=self.panel("ПРЕДПРОСМОТР ТЕКСТУРЫ"); cl=center.layout(); self.preview=Preview("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored); cl.addWidget(self.preview,1)
+  left=self.panel("БИБЛИОТЕКА"); ll=left.layout(); self.files=QListWidget(); self.files.setIconSize(QSize(48,48)); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
+  center=self.panel("ПРОСМОТР"); cl=center.layout(); self.preview=Preview("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored); cl.addWidget(self.preview,1)
   controls=QHBoxLayout()
   controls.addWidget(cl.takeAt(0).widget())
   controls.addStretch()
   controls.addWidget(self.checker)
   controls.addWidget(self.view)
   cl.insertLayout(0,controls)
+  self.docs=QTabBar()
+  self.docs.setObjectName("documents")
+  self.docs.setTabsClosable(True)
+  self.docs.setMovable(True)
+  self.docs.setExpanding(False)
+  self.docs.setElideMode(Qt.ElideMiddle)
+  self.docs.setUsesScrollButtons(True)
+  self.docs.setDrawBase(False)
+  self.docs.hide()
+  self.docs.currentChanged.connect(self.activate_document)
+  self.docs.tabCloseRequested.connect(self.close_document)
+  cl.insertWidget(1,self.docs)
   compare=QHBoxLayout()
   self.compare=QCheckBox("Сравнить")
   self.divider=QSlider(Qt.Horizontal)
@@ -471,7 +492,99 @@ class Window(QMainWindow):
   for box in (self.format,self.codec):box.currentIndexChanged.connect(self.invalidate)
   for check in (self.keepalpha,self.mips):check.toggled.connect(self.invalidate)
   self.invalidate()
-  self.status=QLabel("ГОТОВО  •  ПЕРЕТАЩИТЕ ТЕКСТУРУ В ОКНО"); self.status.setObjectName("status"); v.addWidget(self.status)
+  self.status=QLabel("ГОТОВО  •  ПЕРЕТАЩИТЕ ТЕКСТУРУ В ОКНО"); self.status.setObjectName("status"); footer=QHBoxLayout()
+  self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+  footer.addWidget(self.status,1)
+  self.glass_label=QLabel()
+  self.glass=QSlider(Qt.Horizontal)
+  self.glass.setRange(0,90)
+  self.glass.setFixedWidth(130)
+  self.glass.setValue(self.settings.value("glass",55,type=int))
+  self.glass.valueChanged.connect(self.glass_changed)
+  footer.addWidget(self.glass_label)
+  footer.addWidget(self.glass)
+  full=QPushButton("На весь экран   F11")
+  full.clicked.connect(self.full_view)
+  footer.addWidget(full)
+  v.addLayout(footer)
+ def glass_changed(self,value):
+  self.glass_label.setText(f"Прозрачность панелей   {value}%")
+  # Only change panel fills. Text, controls and texture pixels remain opaque.
+  def tint(match):
+   return match[1]+str(round(int(match[2])*(100-value)/45))+")"
+  fill,separator,rest=STYLE.partition(" border:")
+  self.setStyleSheet(re.sub(r"(rgba\(\d+,\d+,\d+,)(\d+)\)",tint,fill)+separator+rest)
+  self.settings.setValue("glass",value)
+
+ def full_view(self):
+  if self.im is None or self.job is not None:return
+  dialog=QDialog(self)
+  dialog.setWindowTitle(self.path.name)
+  dialog.setStyleSheet("QDialog {background:#080e20}")
+  box=QVBoxLayout(dialog)
+  screen=Preview()
+  screen.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+  screen.setAlignment(Qt.AlignCenter)
+  screen.mode=self.preview.mode
+  screen.angle=self.preview.angle
+  dialog.preview=screen
+  dialog.render=lambda:self.render(canvas=screen)
+  box.addWidget(screen,1)
+  hint=QLabel(self.path.name+"    •    Esc / F11 — вернуться")
+  hint.setAlignment(Qt.AlignCenter)
+  box.addWidget(hint)
+  QShortcut(QKeySequence("F11"),dialog,activated=dialog.accept)
+  dialog.setModal(True)
+  dialog.showFullScreen()
+  dialog.exec()
+  self.preview.angle=screen.angle
+  dialog.deleteLater()
+  self.render()
+
+ def activate_document(self,index):
+  if index>=0:self.load(self.docs.tabData(index))
+
+ def close_document(self,index):
+  if index<0 or self.job is not None:return
+  path=self.docs.tabData(index)
+  edited=any(key[0]==path and (s[0] is not None or s[1]!=100 or s[2]) for key,s in self.edits.items())
+  if self.path==path:
+   edited=edited or self.mask is not None or self.slider.value()!=100 or self.invert.isChecked()
+  if edited and QMessageBox.question(self,"Закрыть вкладку",f"Закрыть {path.name}? Правки Alpha в этой вкладке будут сброшены.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+  self.edits={k:s for k,s in self.edits.items() if k[0]!=path}
+  self.levels.pop(path,None)
+  active=path==self.path
+  if active:
+   self.path=self.im=self.original=self.result=self.payload=None
+  with QSignalBlocker(self.docs):
+   self.docs.removeTab(index)
+  if active:
+   self.preview.setText("Выберите текстуру в библиотеке")
+   self.info.setText("Откройте текстуру")
+   self.analysis.clear()
+   self.files.clearSelection()
+   self.reset_alpha()
+   self.invalidate()
+   with QSignalBlocker(self.mip):self.mip.clear()
+   self.status.setText("ГОТОВО")
+   self.activate_document(self.docs.currentIndex())
+  self.docs.setVisible(self.docs.count()>0)
+
+ def show_document(self,path):
+  with QSignalBlocker(self.docs):
+   i=next((i for i in range(self.docs.count()) if self.docs.tabData(i)==path),-1)
+   if i<0:
+    i=self.docs.addTab(path.name.replace("&","&&"))
+    self.docs.setTabData(i,path)
+    self.docs.setTabToolTip(i,str(path))
+   self.docs.setCurrentIndex(i)
+   self.docs.show()
+  for i in range(self.files.count()):
+   if self.files.item(i).data(Qt.UserRole)==str(path):
+    self.files.setCurrentRow(i)
+    break
+
+
  def switch_view(self,index):
   self.preview.mode=index
   self.preview.setCursor(Qt.OpenHandCursor if index else Qt.ArrowCursor)
@@ -554,14 +667,24 @@ class Window(QMainWindow):
    im=src.convert("RGBA")
    return im,dict(format=src.format,width=im.width,height=im.height,mips=1,alpha=8)
 
- def load(self,p,level=0):
+ def load(self,p,level=None):
+  if self.job is not None:return
+  if level is None:level=self.levels.get(p,0)
   try:
    im,meta=self.read_image(p,level)
+   if self.path is not None:
+    self.edits[self.path,self.level]=(self.mask,self.slider.value(),self.invert.isChecked(),self.before_ai,self.zoom,self.alpha_mode)
    self.path=p
+   self.levels[p]=self.level=level
+   self.show_document(p)
    self.im,self.meta=im,meta
    self.original=im.copy()
-   self.mask=None
-   self.reset_alpha()
+   self.mask,value,invert,self.before_ai,self.zoom,self.alpha_mode=self.edits.pop((p,level),(None,100,False,None,1,False))
+   self.zoomlabel.setText(f"{int(self.zoom*100)}%")
+   self.ai.setEnabled(True)
+   self.undo_ai.setEnabled(self.before_ai is not None)
+   self.restore_controls(value,invert)
+   self.change_alpha()
    self.mip.blockSignals(True)
    self.mip.clear()
    self.mip.addItems([str(i) for i in range(meta["mips"])])
@@ -677,7 +800,7 @@ class Window(QMainWindow):
   if not compressed:self.compare.setChecked(False)
   self.render()
 
- def render(self,*args):
+ def render(self,*args,canvas=None):
   if self.im is None:return
   im=self.im
   if self.compare.isChecked():
@@ -691,7 +814,7 @@ class Window(QMainWindow):
     QMessageBox.warning(self,"Сравнение",str(e))
     return
   if self.alpha_mode:im=im.getchannel("A").convert("RGBA")
-  self.preview.show_texture(im,self.zoom,self.checker.isChecked(),self.divider.value() if self.compare.isChecked() else None)
+  (canvas or self.preview).show_texture(im,self.zoom,self.checker.isChecked(),self.divider.value() if self.compare.isChecked() else None)
 
  def validate(self):
   if not self.path:return
@@ -736,6 +859,12 @@ QListWidget::item {padding:10px 6px}
 QListWidget::item:selected,QTabBar::tab:selected {background:rgba(88,209,255,52);color:#bcf7ff;border-radius:7px}
 QTabBar::tab {border:none;padding:8px;color:#e3edff}
 QTabBar::tab:!selected {background:transparent}
+QTabBar#documents::tab {padding:8px 12px;margin-right:4px;background:rgba(13,25,53,95);border-radius:8px;color:#c0d4f1}
+QTabBar#documents::tab:selected {background:rgba(92,205,255,48);color:white;border-bottom:2px solid #78eaff}
+QTabBar#documents::tab:hover {background:rgba(117,181,255,58)}
+QSlider::groove:horizontal {height:5px;border-radius:2px;background:#22365a}
+QSlider::sub-page:horizontal {background:#69daef;border-radius:2px}
+QSlider::handle:horizontal {width:13px;margin:-4px 0;border-radius:6px;background:#c4f6ff}
 QToolButton {background:rgba(127,221,255,42);border:1px solid rgba(187,231,255,110);
  border-radius:9px;padding:9px 30px 9px 16px;font-weight:bold}
 QToolButton:hover {background:rgba(127,221,255,75)}
