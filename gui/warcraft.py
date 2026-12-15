@@ -30,6 +30,10 @@ def header(data):
     comp,depth,w,h,_,flags = struct.unpack_from("<6I",data,4)
     if not w or not h or w*h>67108864 or max(w,h)>32768:
         raise ValueError("Размер текстуры вне безопасных пределов просмотра")
+    # Some BLP1 JPEG writers use flag 6. The fourth JPEG component
+    # stores byte samples, not a packed 6-bit palette alpha plane.
+    if comp == 0 and depth == 6:
+        depth = 8
     if comp not in (0,1) or depth not in (0,1,4,8):
         raise ValueError("Неизвестный тип сжатия или Alpha BLP1")
     expected = core().wc_levels(w,h,flags)

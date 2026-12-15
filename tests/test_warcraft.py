@@ -28,6 +28,24 @@ def palette(w,h,depth,levels):
 
 
 class Warcraft126(unittest.TestCase):
+    def test_jpeg_flag_six(self):
+        stream=BytesIO()
+        Image.new("CMYK",(64,64),(235,215,195,127)).save(stream,"JPEG",quality=100)
+        jpeg=stream.getvalue()
+        data=bytearray(160)
+        struct.pack_into("<4s6I",data,0,b"BLP1",0,6,64,64,4,0)
+        struct.pack_into("<I",data,28,170)
+        struct.pack_into("<I",data,92,len(jpeg)-10)
+        struct.pack_into("<I",data,156,10)
+        data+=jpeg
+        image,meta=decode_blp(bytes(data))
+        self.assertEqual(meta["alpha"],8)
+        self.assertEqual(image.getpixel((0,0)),(60,40,20,128))
+        with self.assertRaises(ValueError):
+            decode_blp(palette(1,1,6,[bytes(1)]))
+        with self.assertRaises(ValueError):
+            decode_blp(bytes(data[:-1]))
+
     def test_native_alpha(self):
         for depth,mask,expected in [
             (0,b"",[255]*3),(1,b"\x05",[255,0,255]),
