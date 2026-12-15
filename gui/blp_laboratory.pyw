@@ -1,5 +1,7 @@
 import sys,struct,re
 from cutout import CutoutJob
+from appearance import THEMES,GlassBackdrop,enable_acrylic,supports_acrylic,fade_in
+from PySide6 import QtSvg  # Include Qt SVG support in the frozen application.
 from mpq import Archive,display,import_copy,PSEUDO
 from PySide6.QtCore import QTimer,QSignalBlocker,QSettings
 from PySide6.QtGui import QShortcut,QKeySequence
@@ -173,26 +175,8 @@ class Preview(QLabel):
         painter.end()
         self.setPixmap(canvas)
 
-class GlassBackdrop(QWidget):
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.fillRect(event.rect(), QColor("#08122a"))
-        # Diffuse light behind the panels stays fixed as the splitters move.
-        painter.scale(self.width(), self.height())
-        for x, y, radius, tint in (
-            (0.02, 0.30, 0.39, "#087e99"),
-            (0.39, -0.07, 0.32, "#32569a"),
-            (0.98, 0.06, 0.34, "#634598"),
-            (0.84, 0.89, 0.39, "#553c99"),
-            (0.28, 1.10, 0.32, "#106187"),
-        ):
-            glow = QRadialGradient(x, y, radius)
-            color = QColor(tint)
-            glow.setColorAt(0, color)
-            color.setAlpha(0)
-            glow.setColorAt(1, color)
-            painter.fillRect(0, 0, 1, 1, glow)
-        painter.end()
+def glyph(name):
+ return QIcon(str(RES/"assets"/"icons"/(name+".svg")))
 
 class MapWindow(QDialog):
     def __init__(self,parent,path):
@@ -387,8 +371,12 @@ class Window(QMainWindow):
   self.levels={}
   self.level=0
   self.settings=QSettings("BLP Laboratory","Glass")
+  native=supports_acrylic()
+  if native:self.setAttribute(Qt.WA_TranslucentBackground)
   self.build()
-  self.glass_changed(self.glass.value())
+  if native:self.centralWidget().acrylic=enable_acrylic(self)
+  self.theme_changed(self.theme.currentText())
+  self.tabs.currentChanged.connect(lambda _:fade_in(self.tabs.currentWidget()))
   QShortcut(QKeySequence("F11"),self,activated=self.full_view)
   QShortcut(QKeySequence("Ctrl+W"),self,activated=lambda:self.close_document(self.docs.currentIndex()))
   QShortcut(QKeySequence("Ctrl+Tab"),self,activated=lambda:self.docs.setCurrentIndex((self.docs.currentIndex()+1)%max(1,self.docs.count())))
@@ -403,10 +391,14 @@ class Window(QMainWindow):
    ("Экспорт",self.convert,[("Текущая текстура…",self.convert),("Экспорт PNG…",self.export_png),("Пакетная конвертация…",self.batch)])]:
    button=QToolButton()
    button.setText(name)
+   button.setIcon(glyph("import" if name=="Импорт" else "export"))
+   button.setIconSize(QSize(18,18))
+   button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
    button.setPopupMode(QToolButton.MenuButtonPopup)
    menu=QMenu(button)
    for label,callback in options:
-    menu.addAction(label,callback)
+    icons={"Папка…":"folder","Карта Warcraft III…":"map","Пакетная конвертация…":"stack"}
+    menu.addAction(glyph(icons.get(label,"image")),label,callback)
    button.setMenu(menu)
    button.clicked.connect(action)
    button.setToolTip("Открыть файл" if name=="Импорт" else "Сохранить в выбранном формате")
@@ -415,6 +407,7 @@ class Window(QMainWindow):
   self.checker.toggled.connect(self.render)
   self.view=QComboBox()
   self.view.addItems(["2D • Текстура","3D • Куб","3D • Сфера"])
+  for i,key in enumerate(("image","cube","sphere")):self.view.setItemIcon(i,glyph(key))
   self.view.currentIndexChanged.connect(self.switch_view)
   split=QSplitter(Qt.Horizontal); split.setHandleWidth(12); v.addWidget(split,1)
   left=self.panel("БИБЛИОТЕКА"); ll=left.layout(); self.files=QListWidget(); self.files.setIconSize(QSize(48,48)); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
@@ -452,7 +445,7 @@ class Window(QMainWindow):
   for text,fn in [("−",lambda:self.setzoom(.8)),("100%",lambda:self.setzoom(1,True)),("+",lambda:self.setzoom(1.25))]:
    b=QPushButton(text); b.clicked.connect(fn); tools.addWidget(b)
   tools.addWidget(QLabel("MIPMAP")); self.mip=QComboBox(); self.mip.addItem("0"); self.mip.currentIndexChanged.connect(self.change_mip); tools.addWidget(self.mip); tools.addStretch()
-  a=QPushButton("Показать Alpha"); a.clicked.connect(self.toggle_alpha); tools.addWidget(a); cl.addLayout(tools); split.addWidget(center)
+  a=QPushButton(glyph("alpha"),"Показать Alpha"); a.clicked.connect(self.toggle_alpha); tools.addWidget(a); cl.addLayout(tools); split.addWidget(center)
   right=self.panel("ИНСПЕКТОР"); rl=right.layout(); self.tabs=QTabWidget(); rl.addWidget(self.tabs)
   info=QWidget(); il=QVBoxLayout(info); self.info=QLabel("Откройте текстуру"); self.info.setWordWrap(True); il.addWidget(self.info); check=QPushButton("Проверить целостность"); check.clicked.connect(self.validate); il.addWidget(check); il.addStretch(); self.tabs.addTab(info,"Свойства")
   self.job=self.before_ai=None
@@ -495,6 +488,14 @@ class Window(QMainWindow):
   self.status=QLabel("ГОТОВО  •  ПЕРЕТАЩИТЕ ТЕКСТУРУ В ОКНО"); self.status.setObjectName("status"); footer=QHBoxLayout()
   self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
   footer.addWidget(self.status,1)
+  self.theme=QComboBox()
+  self.theme.setAccessibleName("Тема оформления")
+  self.theme.setToolTip("Тема оформления")
+  for name in THEMES:self.theme.addItem(glyph("palette"),name)
+  self.theme.setCurrentText(self.settings.value("theme","Аврора",type=str))
+  self.theme.currentTextChanged.connect(self.theme_changed)
+  footer.addWidget(self.theme)
+  footer.addSpacing(12)
   self.glass_label=QLabel()
   self.glass=QSlider(Qt.Horizontal)
   self.glass.setRange(0,90)
@@ -504,16 +505,34 @@ class Window(QMainWindow):
   footer.addWidget(self.glass_label)
   footer.addWidget(self.glass)
   full=QPushButton("На весь экран   F11")
+  full.setIcon(glyph("expand"))
   full.clicked.connect(self.full_view)
   footer.addWidget(full)
   v.addLayout(footer)
+ def theme_changed(self,name):
+  self.settings.setValue("theme",name)
+  self.centralWidget().set_theme(name)
+  self.glass_changed(self.glass.value())
+
  def glass_changed(self,value):
   self.glass_label.setText(f"Прозрачность панелей   {value}%")
   # Only change panel fills. Text, controls and texture pixels remain opaque.
   def tint(match):
    return match[1]+str(round(int(match[2])*(100-value)/45))+")"
   fill,separator,rest=STYLE.partition(" border:")
-  self.setStyleSheet(re.sub(r"(rgba\(\d+,\d+,\d+,)(\d+)\)",tint,fill)+separator+rest)
+  css=(re.sub(r"(rgba\(\d+,\d+,\d+,)(\d+)\)",tint,fill)+separator+rest)
+  colors=THEMES[self.theme.currentText()]
+  accent=QColor(colors[-2])
+  for old in ("#78eaff","#69daef","#84eaff","#a9fbff","#76dcff","#bcf7ff"):
+   css=css.replace(old,accent.name())
+  for old in ("88,209,255","92,205,255","127,221,255","117,181,255"):
+   css=css.replace(old,f"{accent.red()},{accent.green()},{accent.blue()}")
+  if self.theme.currentText()!="Аврора":
+   r,g,b,_=QColor(colors[0]).getRgb()
+   for old in ("4,12,35","4,10,30","13,25,53","14,24,55"):
+    css=css.replace(old,f"{r},{g},{b}")
+  css=css.replace("#b9baff",colors[-1]).replace("ICON_ROOT",(RES/"assets"/"icons").as_posix())
+  self.setStyleSheet(css)
   self.settings.setValue("glass",value)
 
  def full_view(self):
@@ -859,7 +878,7 @@ QListWidget::item {padding:10px 6px}
 QListWidget::item:selected,QTabBar::tab:selected {background:rgba(88,209,255,52);color:#bcf7ff;border-radius:7px}
 QTabBar::tab {border:none;padding:8px;color:#e3edff}
 QTabBar::tab:!selected {background:transparent}
-QTabBar#documents::tab {padding:8px 12px;margin-right:4px;background:rgba(13,25,53,95);border-radius:8px;color:#c0d4f1}
+QTabBar#documents::tab {padding:8px 15px 8px 12px;margin-right:4px;background:rgba(13,25,53,95);border-radius:8px;color:#c0d4f1}
 QTabBar#documents::tab:selected {background:rgba(92,205,255,48);color:white;border-bottom:2px solid #78eaff}
 QTabBar#documents::tab:hover {background:rgba(117,181,255,58)}
 QSlider::groove:horizontal {height:5px;border-radius:2px;background:#22365a}
@@ -884,6 +903,15 @@ QSplitter::handle {width:12px;background:transparent}
 QListWidget::item:hover {background:rgba(170,233,255,24)}
 QPushButton:focus {border-color:#b9f4ff}
 QCheckBox {spacing:8px;padding:3px}
+QCheckBox::indicator {width:14px;height:14px;border:1px solid rgba(212,236,255,140);border-radius:4px;background:rgba(15,24,40,80)}
+QCheckBox::indicator:checked {image:url("ICON_ROOT/check.svg");background:rgba(88,209,255,65);border-color:#78eaff}
+QTabBar#documents::close-button {image:url("ICON_ROOT/close.svg");width:12px;height:12px;right:5px}
+QTabBar#documents::close-button:hover {background:rgba(255,255,255,45);border-radius:6px}
+QComboBox {padding-right:26px}
+QComboBox::drop-down {width:23px;border:none}
+QComboBox::down-arrow,QToolButton::menu-arrow {image:url("ICON_ROOT/down.svg");width:14px;height:14px}
+QToolButton::menu-arrow {subcontrol-position:center right;right:5px}
+QComboBox QAbstractItemView {selection-background-color:#305478;padding:4px}
 """
 def main():
  app=QApplication(sys.argv); app.setStyle("Fusion"); w=Window(); w.show(); sys.exit(app.exec())

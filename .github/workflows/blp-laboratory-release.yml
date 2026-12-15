@@ -4,7 +4,7 @@ on:
   push:
     paths:
       - "BLP_Laboratory_Updated_4.zip"
-      - "assets/BLP-Laboratory.ico"
+      - "assets/**"
       - "gui/**"
       - "vendor/**"
       - ".github/workflows/blp-laboratory-release.yml"
@@ -31,6 +31,8 @@ jobs:
           if (!(Test-Path (Join-Path $src "gui/blp_laboratory.pyw"))) { throw "GUI entrypoint missing from archive." }
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE "gui/blp_laboratory.pyw") (Join-Path $src "gui/blp_laboratory.pyw") -Force
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE "gui/mpq.py") (Join-Path $src "gui/mpq.py") -Force
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE "gui/appearance.py") (Join-Path $src "gui/appearance.py") -Force
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE "assets/icons") (Join-Path $src "assets/icons") -Recurse -Force
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE "gui/cutout.py") (Join-Path $src "gui/cutout.py") -Force
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE "assets/u2netp.onnx") (Join-Path $src "assets/u2netp.onnx") -Force
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE "assets/U2NET-LICENSE.txt") (Join-Path $src "assets/U2NET-LICENSE.txt") -Force

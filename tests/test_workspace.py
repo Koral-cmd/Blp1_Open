@@ -65,3 +65,30 @@ class Workspace(unittest.TestCase):
             self.assertIsNone(w.im)
             self.assertEqual(w.files.count(),2)
         w.close()
+
+    def test_themes(self):
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QToolButton
+        app=QApplication.instance() or QApplication([])
+        ui=runpy.run_path(str(GUI/"blp_laboratory.pyw"))
+        with tempfile.TemporaryDirectory() as tmp:
+            prefs=QSettings(str(Path(tmp)/'test.ini'),QSettings.IniFormat)
+            with patch.dict(ui["Window"].__init__.__globals__,QSettings=lambda *_:prefs):
+                w=ui["Window"]()
+                w.show()
+                app.processEvents()
+                self.assertEqual(w.theme.count(),4)
+                for index in (1,3,2):
+                    w.theme.setCurrentIndex(index)
+                    w.tabs.setCurrentIndex(index%3)
+                QTest.qWait(420)
+                self.assertEqual(w.centralWidget().colors[0].name(),ui["THEMES"]["Нефрит"][0])
+                self.assertIsNone(w.tabs.currentWidget().graphicsEffect())
+                buttons=[b for b in w.findChildren(QToolButton) if b.menu()]
+                self.assertEqual(len(buttons),2)
+                for button in buttons:
+                    self.assertFalse(button.icon().pixmap(18,18).isNull())
+                w.close()
+                reopened=ui["Window"]()
+                self.assertEqual(reopened.theme.currentText(),"Нефрит")
+                reopened.close()
