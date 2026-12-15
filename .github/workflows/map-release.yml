@@ -23,4 +23,4 @@ jobs:
           Set-Location dist
           $hash = (Get-FileHash BLP-Laboratory.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  BLP-Laboratory.exe" | Set-Content SHA256SUMS.txt -Encoding ascii
-          gh release create $env:GITHUB_REF_NAME --verify-tag --title "BLP Laboratory $env:GITHUB_REF_NAME — UV и прозрачность PNG" --notes-file ../RELEASE_RU.md BLP-Laboratory.exe SHA256SUMS.txt
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title "BLP Laboratory $env:GITHUB_REF_NAME — Glass UI 2.0" --notes-file ../RELEASE_RU.md BLP-Laboratory.exe SHA256SUMS.txt

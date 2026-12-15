@@ -133,6 +133,7 @@ class TextureTests(unittest.TestCase):
         w.show()
         app.processEvents()
         w.im = Image.new("RGBA",(64,64),"orange")
+        w.checker.setChecked(False)
         w.format.setCurrentText("DDS")
         w.compare.setChecked(True)
         w.view.setCurrentIndex(1)

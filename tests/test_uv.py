@@ -69,3 +69,47 @@ class UVTests(unittest.TestCase):
     self.assertEqual(w.docs.count(),0)
     self.assertIsNone(w.im)
     self.assertTrue(src.exists())
+
+ def test_library_layout(self):
+  from PySide6.QtCore import QSettings,QMimeData,QUrl
+  from unittest.mock import Mock
+  app=QApplication.instance() or QApplication([])
+  ui=runpy.run_path(str(GUI/"blp_laboratory.pyw"))
+  with tempfile.TemporaryDirectory() as tmp:
+   prefs=QSettings(str(Path(tmp)/"test.ini"),QSettings.IniFormat)
+   with patch.dict(ui["Window"].__init__.__globals__,{"QSettings":lambda *args:prefs}):
+    w=ui["Window"]()
+    w.show()
+    app.processEvents()
+    paths=[Path(tmp)/name for name in ("Base.png","Mask.png")]
+    for path in paths:Image.new("RGBA",(8,8),"white").save(path)
+    event=Mock()
+    mime=QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths]+[QUrl("https://example.org/a.png")])
+    event.mimeData.return_value=mime
+    w.dropEvent(event)
+    event.acceptProposedAction.assert_called_once()
+    self.assertEqual(w.files.count(),2)
+    w.search.setText("BASE")
+    w.grid.click()
+    self.assertTrue(w.files.item(1).isHidden())
+    w.open_match()
+    self.assertEqual(w.path,paths[0])
+    w.slider.setValue(30)
+    with patch.object(QMessageBox,"question",side_effect=[QMessageBox.No,QMessageBox.Yes]):
+     w.remove_item(w.files.item(0))
+     self.assertEqual(w.files.count(),2)
+     w.remove_item(w.files.item(0))
+    self.assertEqual(w.files.count(),1)
+    self.assertTrue(paths[0].exists())
+    w.split.setSizes([320,800,330])
+    w.checker.setChecked(True)
+    sizes=w.split.sizes()
+    w.close()
+    other=ui["Window"]()
+    other.show()
+    app.processEvents()
+    self.assertTrue(other.grid.isChecked())
+    self.assertTrue(other.checker.isChecked())
+    self.assertAlmostEqual(other.split.sizes()[0],sizes[0],delta=5)
+    other.close()

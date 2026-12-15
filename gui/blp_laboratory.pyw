@@ -531,7 +531,7 @@ class Window(QMainWindow):
  def build(self):
   root=GlassBackdrop(); self.setCentralWidget(root); v=QVBoxLayout(root); v.setContentsMargins(18,16,18,14); v.setSpacing(12)
   head=QFrame(); head.setObjectName("glass"); h=QHBoxLayout(head); h.setContentsMargins(18,12,18,12)
-  mark=QLabel("◈"); mark.setPixmap(self.windowIcon().pixmap(46,46)); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS EDITION"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
+  mark=QLabel("◈"); mark.setPixmap(self.windowIcon().pixmap(46,46)); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS UI  2.0"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
   for name,action,options in [
    ("Импорт",self.open_file,[("Файл…",self.open_file),("Папка…",self.open_folder),("Карта Warcraft III…",self.open_map)]),
    ("Экспорт",self.convert,[("Текущая текстура…",self.convert),("Экспорт PNG…",self.export_png),("Пакетная конвертация…",self.batch)])]:
@@ -556,7 +556,7 @@ class Window(QMainWindow):
   for i,key in enumerate(("image","cube","sphere")):self.view.setItemIcon(i,glyph(key))
   self.view.currentIndexChanged.connect(self.switch_view)
   split=QSplitter(Qt.Horizontal); split.setHandleWidth(12); v.addWidget(split,1)
-  left=self.panel("БИБЛИОТЕКА"); ll=left.layout(); self.files=QListWidget(); self.files.setIconSize(QSize(48,48)); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
+  left=self.panel("БИБЛИОТЕКА"); ll=left.layout(); self.files=QListWidget(); self.files.setIconSize(QSize(48,48)); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(540); split.addWidget(left)
   self.map_button=QPushButton(glyph("map"),"Открыть карту")
   self.map_button.setToolTip("Карты Warcraft III (*.w3x, *.w3m)")
   self.map_button.clicked.connect(lambda:self.open_map())
@@ -565,6 +565,32 @@ class Window(QMainWindow):
   self.clear_button.setToolTip("Закрыть вкладки и очистить список. Файлы останутся на диске.")
   self.clear_button.clicked.connect(self.clear_library)
   ll.addWidget(self.clear_button)
+  self.split=split
+  split.setChildrenCollapsible(False)
+  split.setStretchFactor(1,1)
+  row=QHBoxLayout()
+  self.search=QLineEdit()
+  self.search.setObjectName("search")
+  self.search.setPlaceholderText("Поиск  •  Ctrl+F")
+  self.search.setClearButtonEnabled(True)
+  self.search.textChanged.connect(self.filter_files)
+  row.addWidget(self.search,1)
+  self.grid=QPushButton("Сетка")
+  self.grid.setCheckable(True)
+  self.grid.setToolTip("Сетка миниатюр или список")
+  row.addWidget(self.grid)
+  ll.insertLayout(2,row)
+  self.counter=QLabel()
+  self.counter.setObjectName("muted")
+  ll.insertWidget(3,self.counter)
+  self.files.setContextMenuPolicy(Qt.CustomContextMenu)
+  self.files.customContextMenuRequested.connect(self.library_menu)
+  self.files.itemActivated.connect(lambda item:self.load(Path(item.data(Qt.UserRole))))
+  self.grid.setChecked(self.settings.value("grid",False,type=bool))
+  self.set_grid(self.grid.isChecked())
+  self.grid.toggled.connect(self.set_grid)
+  QShortcut(QKeySequence("Ctrl+F"),self,activated=self.focus_search)
+  self.search.returnPressed.connect(self.open_match)
   self.files.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
   self.files.setTextElideMode(Qt.ElideMiddle)
   center=self.panel("ПРОСМОТР"); cl=center.layout(); self.preview=Preview("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored); cl.addWidget(self.preview,1)
@@ -596,7 +622,10 @@ class Window(QMainWindow):
   self.compare.toggled.connect(self.render)
   self.divider.valueChanged.connect(self.render)
   for widget in (self.compare,QLabel("До"),self.divider,QLabel("После")):compare.addWidget(widget)
-  cl.addLayout(compare)
+  self.comparison=QWidget()
+  compare.setContentsMargins(0,0,0,0)
+  self.comparison.setLayout(compare)
+  cl.addWidget(self.comparison)
   tools=QHBoxLayout(); self.zoomlabel=QLabel("100%"); tools.addWidget(self.zoomlabel)
   for text,fn in [("−",lambda:self.setzoom(.8)),("100%",lambda:self.setzoom(1,True)),("+",lambda:self.setzoom(1.25))]:
    b=QPushButton(text); b.clicked.connect(fn); tools.addWidget(b)
@@ -649,7 +678,7 @@ class Window(QMainWindow):
   self.codec.addItems(["DXT5","DXT3","DXT1"])
   self.codec.setToolTip("DXT5 • 8 бит Alpha / DXT3 • 4 бита / DXT1 • 1 бит")
   cv.addWidget(self.codec)
-  self.mips=QCheckBox("Создавать mipmap"); self.mips.setChecked(True); cv.addWidget(self.mips); self.keepalpha=QCheckBox("Сохранять Alpha"); self.keepalpha.setChecked(True); cv.addWidget(self.keepalpha); go=QPushButton("КОНВЕРТИРОВАТЬ"); go.setProperty("kind","primary"); go.clicked.connect(self.convert); cv.addWidget(go); rl.addWidget(conv); split.addWidget(right); right.setMinimumWidth(265); right.setMaximumWidth(350); split.setSizes([230,930,310])
+  self.mips=QCheckBox("Создавать mipmap"); self.mips.setChecked(True); cv.addWidget(self.mips); self.keepalpha=QCheckBox("Сохранять Alpha"); self.keepalpha.setChecked(True); cv.addWidget(self.keepalpha); go=QPushButton("КОНВЕРТИРОВАТЬ"); go.setProperty("kind","primary"); go.clicked.connect(self.convert); cv.addWidget(go); rl.addWidget(conv); split.addWidget(right); right.setMinimumWidth(265); right.setMaximumWidth(500); split.setSizes([230,930,310])
   for box in (self.format,self.codec):box.currentIndexChanged.connect(self.invalidate)
   for check in (self.keepalpha,self.mips):check.toggled.connect(self.invalidate)
   self.invalidate()
@@ -676,6 +705,15 @@ class Window(QMainWindow):
   full.setIcon(glyph("expand"))
   full.clicked.connect(self.full_view)
   footer.addWidget(full)
+  state=self.settings.value("panels040")
+  if state:split.restoreState(state)
+  for i in (1,2):
+   split.handle(i).setToolTip("Потяните за границу. Двойной щелчок сбросит ширину панелей")
+   split.handle(i).mouseDoubleClickEvent=lambda e:split.setSizes([250,920,310])
+  self.checker.setChecked(self.settings.value("checker",False,type=bool))
+  self.preview.mouseDoubleClickEvent=lambda e:self.full_view()
+  self.preview.setToolTip("Двойной щелчок — на весь экран")
+  self.filter_files()
   v.addLayout(footer)
  def theme_changed(self,name):
   self.settings.setValue("theme",name)
@@ -703,6 +741,70 @@ class Window(QMainWindow):
   self.setStyleSheet(css)
   self.settings.setValue("glass",value)
 
+ def focus_search(self):
+  self.search.setFocus()
+  self.search.selectAll()
+
+ def set_grid(self,on):
+  self.files.setViewMode(QListView.IconMode if on else QListView.ListMode)
+  self.files.setMovement(QListView.Static)
+  self.files.setResizeMode(QListView.Adjust)
+  self.files.setWrapping(on)
+  self.files.setGridSize(QSize(82,105) if on else QSize())
+  self.files.setIconSize(QSize(64,64) if on else QSize(48,48))
+  self.grid.setText("Список" if on else "Сетка")
+  self.filter_files()
+
+ def filter_files(self,*args):
+  query=self.search.text().strip().casefold()
+  total=self.files.count()
+  count=0
+  for i in range(total):
+   item=self.files.item(i)
+   match=query in item.text().casefold()
+   item.setHidden(not match)
+   count+=int(match)
+  self.counter.setText(f"Найдено  {count} / {total}" if query else f"Текстур  {total}")
+
+ def open_match(self):
+  for i in range(self.files.count()):
+   item=self.files.item(i)
+   if not item.isHidden():
+    self.load(Path(item.data(Qt.UserRole)))
+    return
+
+ def remove_item(self,item):
+  if self.job is not None:return
+  path=Path(item.data(Qt.UserRole))
+  for i in range(self.docs.count()):
+   if self.docs.tabData(i)==path:
+    self.close_document(i)
+    if any(self.docs.tabData(j)==path for j in range(self.docs.count())):return
+    break
+  self.files.takeItem(self.files.row(item))
+  self.filter_files()
+
+ def library_menu(self,pos):
+  item=self.files.itemAt(pos)
+  if not item or self.job is not None:return
+  path=Path(item.data(Qt.UserRole))
+  menu=QMenu(self)
+  open_file=menu.addAction("Открыть текстуру")
+  full=menu.addAction("На весь экран")
+  export=menu.addAction("Экспорт PNG…")
+  copy=menu.addAction("Скопировать путь")
+  menu.addSeparator()
+  remove=menu.addAction("Убрать из библиотеки")
+  action=menu.exec(self.files.viewport().mapToGlobal(pos))
+  menu.deleteLater()
+  if action==remove:self.remove_item(item)
+  elif action==copy:QApplication.clipboard().setText(str(path))
+  elif action in (open_file,full,export):
+   if self.path!=path:self.load(path)
+   if self.path!=path:return
+   if action==full:self.full_view()
+   elif action==export:self.export_png()
+
  def full_view(self):
   if self.im is None or self.job is not None:return
   dialog=QDialog(self)
@@ -715,7 +817,17 @@ class Window(QMainWindow):
   screen.mode=self.preview.mode
   screen.angle=self.preview.angle
   dialog.preview=screen
-  dialog.render=lambda:self.render(canvas=screen)
+  old_zoom=self.zoom
+  def refresh():
+   self.render(canvas=screen)
+   hint.setText(f"{self.path.name}    •    {round(self.zoom*100)}%    •    Колесо — масштаб    •    0 — вписать    •    Esc / F11 — вернуться")
+  def scale(factor):
+   self.zoom=max(.1,min(8,self.zoom*factor)) if factor else 1
+   refresh()
+  screen.wheelEvent=lambda e:scale(1.25 if e.angleDelta().y()>0 else .8)
+  screen.mouseDoubleClickEvent=lambda e:dialog.accept()
+  QShortcut(QKeySequence("0"),dialog,activated=lambda:scale(0))
+  dialog.render=refresh
   box.addWidget(screen,1)
   hint=QLabel(self.path.name+"    •    Esc / F11 — вернуться")
   hint.setAlignment(Qt.AlignCenter)
@@ -724,7 +836,10 @@ class Window(QMainWindow):
   dialog.setModal(True)
   dialog.showFullScreen()
   dialog.exec()
+  self.zoom=old_zoom
   self.preview.angle=screen.angle
+  self.render()
+  dialog.deleteLater()
   dialog.deleteLater()
   self.render()
 
@@ -743,6 +858,8 @@ class Window(QMainWindow):
    while self.docs.count():self.docs.removeTab(self.docs.count()-1)
   self.docs.hide()
   self.files.clear()
+  self.search.clear()
+  self.filter_files()
   self.path=self.im=self.original=self.payload=self.result=None
   self.meta={}
   self.alpha_mode=False
@@ -803,6 +920,7 @@ class Window(QMainWindow):
   self.preview.setCursor(Qt.OpenHandCursor if index else Qt.ArrowCursor)
   self.preview.setToolTip("Вращение мышью по горизонтали" if index else "")
   if index:self.compare.setChecked(False)
+  self.comparison.setVisible(not index and self.im is not None and self.format.currentText()!="PNG")
   self.compare.setEnabled(not index and self.im is not None and self.format.currentText()!="PNG")
   self.render()
 
@@ -866,11 +984,22 @@ class Window(QMainWindow):
   elif p.suffix.lower() in EXT:
    if not any(self.files.item(i).data(Qt.UserRole)==str(p) for i in range(self.files.count())):
     it=QListWidgetItem(p.name); it.setToolTip(str(p)); it.setData(Qt.UserRole,str(p)); self.files.addItem(it); self.files.setCurrentItem(it)
+    if self.search.text():self.filter_files()
+    else:self.counter.setText(f"Текстур  {self.files.count()}")
    self.load(p)
+ def drop_paths(self,e):
+  for url in e.mimeData().urls():
+   if not url.isLocalFile() or not url.toLocalFile():continue
+   path=Path(url.toLocalFile())
+   if path.is_dir() or path.suffix.lower() in (*EXT,".w3x",".w3m"):yield path
  def dragEnterEvent(self,e):
-  if e.mimeData().hasUrls():e.acceptProposedAction()
+  if any(self.drop_paths(e)):e.acceptProposedAction()
  def dropEvent(self,e):
-  for u in e.mimeData().urls():self.add(Path(u.toLocalFile()))
+  paths=list(self.drop_paths(e))
+  if paths:
+   e.acceptProposedAction()
+   self.search.clear()
+   for path in paths:self.add(path)
  def read_image(self,p,level=0):
   if p.suffix.lower() in (".blp",".dds"):
    data=p.read_bytes()
@@ -907,7 +1036,7 @@ class Window(QMainWindow):
    item=self.files.currentItem()
    if item and item.data(Qt.UserRole)==str(p) and item.icon().isNull():
     thumb=im.copy()
-    thumb.thumbnail((48,48))
+    thumb.thumbnail((96,96))
     item.setIcon(QIcon(qpix(thumb)))
    self.update_info()
    self.status.setText("ОТКРЫТО  •  "+p.name)
@@ -982,6 +1111,9 @@ class Window(QMainWindow):
   if self.job is not None:
    event.ignore()
    return
+  self.settings.setValue("panels040",self.split.saveState())
+  self.settings.setValue("grid",self.grid.isChecked())
+  self.settings.setValue("checker",self.checker.isChecked())
   super().closeEvent(event)
 
  def reset_alpha(self):
@@ -1030,6 +1162,7 @@ class Window(QMainWindow):
  def invalidate(self,*args):
   self.payload=self.result=None
   compressed=self.format.currentText()!="PNG"
+  self.comparison.setVisible(compressed and self.im is not None and not self.preview.mode)
   self.codec.setVisible(compressed)
   self.mips.setVisible(compressed)
   self.codec.setEnabled(compressed)
@@ -1135,7 +1268,11 @@ QPushButton[kind="violet"] {background:rgba(172,134,255,70)}
 QPushButton:hover,QComboBox:hover,QSpinBox:hover {border-color:#84eaff}
 QPushButton:pressed {background:#5277ac;color:white}
 QComboBox QAbstractItemView,QMessageBox,QDialog,QToolTip {background:#192a49;color:white}
-QSplitter::handle {width:12px;background:transparent}
+QSplitter::handle {background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0.39 transparent,stop:0.4 rgba(195,229,255,95),stop:0.6 rgba(195,229,255,95),stop:0.61 transparent);margin:38px 0}
+QSplitter::handle:hover {background:rgba(88,209,255,85);margin:24px 0;border-radius:5px}
+QLineEdit#search {background:rgba(4,12,35,135);border:1px solid rgba(185,221,255,82);border-radius:9px;padding:8px}
+QLineEdit#search:focus {border-color:#78eaff}
+QListWidget::item:selected {border-left:3px solid #78eaff;background:rgba(88,209,255,54)}
 #preview {background:rgba(4,10,30,175)}
 QListWidget::item:hover {background:rgba(170,233,255,24)}
 QPushButton:focus {border-color:#b9f4ff}
