@@ -6,6 +6,7 @@ on:
       - "BLP_Laboratory_Updated_4.zip"
       - "assets/BLP-Laboratory.ico"
       - "gui/**"
+      - "vendor/**"
       - ".github/workflows/blp-laboratory-release.yml"
     branches: ["release/blp-lab-windows-packaging"]
     tags: ["blp-lab-v*"]
@@ -29,6 +30,8 @@ jobs:
           if (!(Test-Path (Join-Path $src "src/main.rs"))) { throw "src/main.rs missing from archive." }
           if (!(Test-Path (Join-Path $src "gui/blp_laboratory.pyw"))) { throw "GUI entrypoint missing from archive." }
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE "gui/blp_laboratory.pyw") (Join-Path $src "gui/blp_laboratory.pyw") -Force
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE "gui/mpq.py") (Join-Path $src "gui/mpq.py") -Force
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE "vendor") (Join-Path $src "vendor") -Recurse -Force
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE "gui/textures.py") (Join-Path $src "gui/textures.py") -Force
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE "assets/BLP-Laboratory.ico") (Join-Path $src "assets/BLP-Laboratory.ico") -Force
           "BLP_SOURCE=$src" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -58,8 +61,9 @@ jobs:
           Set-Location $env:BLP_SOURCE
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item target/release/blp1_open.exe package/
-          pyinstaller --noconfirm --clean --onefile --windowed --name BLP-Laboratory --icon assets/BLP-Laboratory.ico --add-data "assets;assets" --add-binary "target/release/blp1_open.exe;." gui/blp_laboratory.pyw
+          pyinstaller --noconfirm --clean --onefile --windowed --name BLP-Laboratory --icon assets/BLP-Laboratory.ico --add-data "assets;assets" --add-binary "vendor/StormLib.dll;vendor" --add-data "vendor/StormLib-LICENSE.txt;vendor" --add-binary "target/release/blp1_open.exe;." gui/blp_laboratory.pyw
           Copy-Item dist/BLP-Laboratory.exe package/
+          Copy-Item dist/BLP-Laboratory.exe $env:GITHUB_WORKSPACE
           if (Test-Path "gui/sample_texture.blp") { Copy-Item gui/sample_texture.blp package/ }
           Copy-Item assets/BLP-Laboratory.ico package/
           @"
@@ -81,4 +85,6 @@ jobs:
         with:
           name: BLP Laboratory release
           generate_release_notes: true
-          files: BLP-Laboratory-Windows-x64.zip
+          files: |
+            BLP-Laboratory-Windows-x64.zip
+            BLP-Laboratory.exe

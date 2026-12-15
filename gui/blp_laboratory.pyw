@@ -1,4 +1,6 @@
-import sys,struct
+import sys,struct,re
+from mpq import Archive,display,import_copy,PSEUDO
+from PySide6.QtCore import QTimer
 from textures import decode,encode,batch_convert
 from pathlib import Path
 from io import BytesIO
@@ -12,7 +14,7 @@ RES=Path(getattr(sys,"_MEIPASS",ROOT))
 EXT={".blp",".dds",".png",".jpg",".jpeg",".tga",".bmp"}
 def u32(d,o): return struct.unpack_from("<I",d,o)[0]
 def decode_blp(p,mip=0):
- d=Path(p).read_bytes()
+ d=p if isinstance(p,bytes) else Path(p).read_bytes()
  if len(d)<1180 or d[:4]!=b"BLP1": raise ValueError("Повреждённый BLP1")
  comp,ab,w,h,_,hm=[u32(d,x) for x in (4,8,12,16,20,24)]
  offs=[u32(d,28+4*i) for i in range(16)]; sizes=[u32(d,92+4*i) for i in range(16)]; count=1
@@ -190,6 +192,189 @@ class GlassBackdrop(QWidget):
             painter.fillRect(0, 0, 1, 1, glow)
         painter.end()
 
+class MapWindow(QDialog):
+    def __init__(self,parent,path):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.path=path
+        self.setWindowTitle("BLP Laboratory  •  "+path.name)
+        self.resize(1060,700)
+        self.setMinimumSize(900,540)
+        self.archive=Archive(path)
+        self.destroyed.connect(self.archive.close)
+        layout=QVBoxLayout(self)
+        layout.setContentsMargins(16,16,16,16)
+        title=QLabel(path.name)
+        title.setObjectName("brand")
+        title.setToolTip(str(path))
+        layout.addWidget(title)
+        row=QHBoxLayout()
+        for text,action in [
+            ("Поиск listfile",self.scan),("Подключить список…",self.external),
+            ("Сохранить listfile…",self.save_list),("Экспорт",self.export),
+            ("Импорт",self.replace)]:
+            button=QPushButton(text)
+            button.clicked.connect(action)
+            row.addWidget(button)
+        layout.addLayout(row)
+        self.query=QLineEdit()
+        self.query.setPlaceholderText("Поиск по пути или имени текстуры")
+        self.query.textChanged.connect(self.filter)
+        self.query.setStyleSheet("background:#101b35;border:1px solid #536a90;border-radius:8px;padding:9px")
+        layout.addWidget(self.query)
+        split=QSplitter(Qt.Horizontal)
+        self.items=QListWidget()
+        self.items.setIconSize(QSize(50,50))
+        self.items.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.items.currentRowChanged.connect(self.preview)
+        split.addWidget(self.items)
+        self.canvas=Preview("Нет встроенных текстур")
+        self.canvas.setObjectName("preview")
+        self.canvas.setAlignment(Qt.AlignCenter)
+        self.canvas.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+        split.addWidget(self.canvas)
+        split.setSizes([380,620])
+        layout.addWidget(split,1)
+        self.note=QLabel()
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        self.timer=QTimer(self)
+        self.timer.timeout.connect(self.thumbnail)
+        self.extra=None
+        self.names=[]
+        self.entries=[]
+        self.scan()
+
+    def render(self):
+        if hasattr(self,"items"):
+            self.preview(self.items.currentRow())
+
+    def scan(self):
+        try:
+            self.names,textures=self.archive.discover(self.extra)
+        except Exception as exc:
+            QMessageBox.warning(self,"Listfile",str(exc))
+            return
+        self.timer.stop()
+        self.items.clear()
+        self.canvas.setText("Нет встроенных текстур")
+        self.entries=sorted(textures,key=bytes.lower)
+        self.extensions=textures
+        for n in self.entries:
+            label=display(n)
+            item=QListWidgetItem(label)
+            item.setToolTip(label)
+            self.items.addItem(item)
+        self.index=0
+        self.filter()
+        self.timer.start(15)
+
+    def filter(self):
+        count=0
+        first=-1
+        for i,n in enumerate(self.entries):
+            match=self.query.text().casefold() in display(n).casefold()
+            self.items.item(i).setHidden(not match)
+            if match:
+                count+=1
+                if first<0:first=i
+        self.items.clearSelection()
+        self.items.setCurrentRow(first)
+        if first<0:self.canvas.setText("Текстуры не найдены")
+        self.note.setText(f"Текстуры   {count} / {len(self.entries)}     •     Listfile   {len(self.names)} имён     •     Импорт сохраняет новую копию карты")
+
+    def external(self):
+        f,_=QFileDialog.getOpenFileName(self,"Подключить listfile","","Списки (*.txt *.lst *.listfile);;Все файлы (*)")
+        if f:
+            self.extra=Path(f)
+            self.scan()
+
+    def save_list(self):
+        f,_=QFileDialog.getSaveFileName(self,"Сохранить listfile",str(self.path.with_suffix(".listfile.txt")),"TXT (*.txt)")
+        if f:
+            try:
+                if Path(f).resolve()==self.path.resolve():raise ValueError("Выберите отдельный файл")
+                Path(f).write_bytes(b"\r\n".join(self.names)+b"\r\n")
+                self.note.setText(f"Сохранено имён: {len(self.names)} • {f}")
+            except Exception as exc:QMessageBox.warning(self,"Listfile",str(exc))
+
+    def image(self,i):
+        data=self.archive.read(self.entries[i])
+        if data[:4]==b"BLP1":return decode_blp(data)[0]
+        if data[:4] in (b"BLP2",b"DDS "):return decode(data)[0]
+        with Image.open(BytesIO(data)) as src:return src.convert("RGBA")
+
+    def thumbnail(self):
+        if self.index>=len(self.entries):
+            self.timer.stop()
+            return
+        i=self.index
+        self.index+=1
+        try:
+            im=self.image(i)
+            im.thumbnail((50,50))
+            self.items.item(i).setIcon(QIcon(qpix(im)))
+        except Exception as exc:
+            self.items.item(i).setToolTip(str(exc))
+
+    def preview(self,i):
+        if i<0:return
+        try:self.canvas.show_texture(self.image(i),1,True,None)
+        except Exception as exc:self.canvas.setText("Предпросмотр недоступен\n"+str(exc))
+
+    def export(self):
+        chosen=[self.entries[self.items.row(it)] for it in self.items.selectedItems() if not it.isHidden()]
+        if not chosen:
+            QMessageBox.information(self,"Экспорт","Выберите текстуры. Ctrl+A выделяет все.")
+            return
+        folder=QFileDialog.getExistingDirectory(self,"Экспорт выбранных текстур")
+        if not folder:return
+        saved=0
+        errors=[]
+        for n in chosen:
+            try:
+                base=re.sub(r'[^\w.-]', '_',display(n).split(chr(92))[-1])[:150]
+                stem=Path(base).stem.strip('.') or 'texture'
+                ext=self.extensions[n].decode()
+                data=self.archive.read(n)
+                for k in range(1,10001):
+                    dest=Path(folder)/(stem+('' if k==1 else f'_{k}')+ext)
+                    if dest.is_reserved():continue
+                    try:
+                        with dest.open('xb') as out:out.write(data)
+                        saved+=1
+                        break
+                    except FileExistsError:continue
+                else:raise ValueError("Имя файла недоступно")
+            except Exception as exc:errors.append(str(exc))
+        self.note.setText(f"Экспортировано {saved} из {len(chosen)} • "+(errors[0] if errors else folder))
+
+    def replace(self):
+        i=self.items.currentRow()
+        current=self.entries[i] if i>=0 else None
+        f,_=QFileDialog.getOpenFileName(self,"Выберите текстуру","","Текстуры (*.blp *.dds *.tga *.png *.bmp *.jpg *.jpeg)")
+        if not f:return
+        src=Path(f)
+        default=display(current) if current and not PSEUDO.fullmatch(current) else "war3mapImported\\"+src.name
+        path,ok=QInputDialog.getText(self,"Импорт текстуры","Путь внутри MPQ. Существующая текстура будет заменена в копии.",text=default)
+        if not ok:return
+        try:
+            path=path.strip().replace("/","\\")
+            name=current if path==default and current and not PSEUDO.fullmatch(current) else path.encode()
+            if any(part in ('','.','..') for part in path.split(chr(92))) or ':' in path or len(name)>=260:
+                raise ValueError("Недопустимый путь MPQ")
+            if src.suffix.lower() not in EXT or not path.lower().endswith(src.suffix.lower()):
+                raise ValueError("Формат файла и расширение в карте должны совпадать")
+            self.parent().read_image(src)
+            dest,_=QFileDialog.getSaveFileName(self,"Новая копия карты",str(self.path.with_name(self.path.stem+"_edited"+self.path.suffix)),"Карта (*"+self.path.suffix+")")
+            if not dest:return
+            target=Path(dest)
+            if target.suffix.lower()!=self.path.suffix.lower():raise ValueError("Сохраните расширение исходной карты")
+            import_copy(self.path,target,src,name)
+            self.note.setText("Копия сохранена и проверена • "+str(target))
+            self.parent().open_map(target)
+        except Exception as exc:QMessageBox.warning(self,"Импорт",str(exc))
+
 class Window(QMainWindow):
  def __init__(self):
   super().__init__(); self.setWindowTitle("BLP Laboratory — Glass Edition"); self.resize(1500,940); self.setMinimumSize(1100,700); self.setAcceptDrops(True)
@@ -204,7 +389,7 @@ class Window(QMainWindow):
   head=QFrame(); head.setObjectName("glass"); h=QHBoxLayout(head); h.setContentsMargins(18,12,18,12)
   mark=QLabel("◈"); mark.setPixmap(self.windowIcon().pixmap(46,46)); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III  /  TEXTURE WORKSPACE"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS EDITION"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
   for name,action,options in [
-   ("Импорт",self.open_file,[("Файл…",self.open_file),("Папка…",self.open_folder)]),
+   ("Импорт",self.open_file,[("Файл…",self.open_file),("Папка…",self.open_folder),("Карта Warcraft III…",self.open_map)]),
    ("Экспорт",self.convert,[("Текущая текстура…",self.convert),("Экспорт PNG…",self.export_png),("Пакетная конвертация…",self.batch)])]:
    button=QToolButton()
    button.setText(name)
@@ -308,8 +493,18 @@ class Window(QMainWindow):
   if errors:box.setDetailedText("\n".join(errors))
   box.exec()
 
+ def open_map(self,path=None):
+  if not path:
+   f,_=QFileDialog.getOpenFileName(self,"Карта Warcraft III","","Карты (*.w3x *.w3m)")
+   if not f:return
+   path=Path(f)
+  try:
+   dialog=MapWindow(self,path)
+   dialog.show()
+  except Exception as exc:QMessageBox.warning(self,"Карта",str(exc))
+
  def open_file(self):
-  f,_=QFileDialog.getOpenFileName(self,"Открыть","","Textures (*.blp *.dds *.png *.jpg *.jpeg *.tga *.bmp)")
+  f,_=QFileDialog.getOpenFileName(self,"Открыть","","Текстуры и карты (*.blp *.dds *.png *.jpg *.jpeg *.tga *.bmp *.w3x *.w3m)")
   if f:self.add(Path(f))
  def open_folder(self):
   f=QFileDialog.getExistingDirectory(self,"Выбрать папку")
@@ -318,6 +513,7 @@ class Window(QMainWindow):
     if p.is_file() and p.suffix.lower() in EXT:self.add(p)
  def add(self,p):
   p=Path(p)
+  if p.suffix.lower() in (".w3x",".w3m"):return self.open_map(p)
   if p.is_dir():
    for x in p.rglob("*"):
     if x.is_file() and x.suffix.lower() in EXT:self.add(x)
