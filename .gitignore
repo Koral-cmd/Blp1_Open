@@ -3,3 +3,7 @@ __pycache__/
 build/
 dist/
 *.spec
+native/*.dll
+native/*.lib
+native/*.so
+native/*.exp

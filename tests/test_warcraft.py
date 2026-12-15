@@ -1,0 +1,74 @@
+from io import BytesIO
+import os
+from pathlib import Path
+import runpy
+import struct
+import sys
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+from PIL import Image
+from PySide6.QtWidgets import QApplication
+
+GUI=Path(__file__).resolve().parents[1]/"gui"
+sys.path.insert(0,str(GUI))
+from warcraft import core, decode_blp, inspect_texture, candidates
+
+
+def palette(w,h,depth,levels):
+    data=bytearray(1180)
+    struct.pack_into("<4s6I",data,0,b"BLP1",1,depth,w,h,5,int(len(levels)>1))
+    data[156:160]=bytes([19,77,202,0])
+    for i,mask in enumerate(levels):
+        size=max(1,w>>i)*max(1,h>>i)
+        struct.pack_into("<I",data,28+4*i,len(data))
+        struct.pack_into("<I",data,92+4*i,size+len(mask))
+        data.extend(bytes(size)+mask)
+    return bytes(data)
+
+
+class Warcraft126(unittest.TestCase):
+    def test_native_alpha(self):
+        for depth,mask,expected in [
+            (0,b"",[255]*3),(1,b"\x05",[255,0,255]),
+            (1,b"\x81\x01",[255]+[0]*6+[255,255]),
+            (4,b"\x21\x0f",[17,34,255]),(8,b"\x00\x40\xff",[0,64,255])]:
+            im,_=decode_blp(palette(len(expected),1,depth,[mask]))
+            self.assertEqual(im.getchannel("A").tobytes(),bytes(expected))
+            self.assertEqual(im.getpixel((0,0))[:3],(202,77,19))
+
+    def test_mips(self):
+        self.assertEqual(core().wc_levels(256,64,1),9)
+        self.assertEqual(core().wc_levels(256,64,0),1)
+        data=palette(8,2,0,[b""]*4)
+        images,first,name,_=inspect_texture("test",{"test.blp":data}.__getitem__,4)
+        self.assertEqual((first,name),(1,"test.blp"))
+        self.assertEqual([im.size for im in images],[(4,1),(2,1),(1,1)])
+        for bad in (data[:-1],palette(8,2,0,[b""]*2),palette(1,1,8,[b""])):
+            result,_,name,notes=inspect_texture("bad.blp",{"bad.blp":bad}.__getitem__)
+            self.assertIsNone(name)
+            self.assertEqual(result[0].getpixel((0,0)),(0,255,0,255))
+            self.assertIn("bad.blp",notes[0])
+
+    def test_alternate(self):
+        self.assertEqual(list(candidates("A.B.TGA")),["A.B.TGA","A.B.blp"])
+        self.assertEqual(core().wc_kind(b"abc.dds"),3)
+        stream=BytesIO()
+        Image.new("RGBA",(2,2),(4,5,6,7)).save(stream,"TGA")
+        images,_,name,_=inspect_texture("a.blp",{"a.blp":b"BLP2","a.tga":stream.getvalue()}.__getitem__)
+        self.assertEqual(name,"a.tga")
+        self.assertEqual(images[0].getpixel((0,0)),(4,5,6,7))
+
+    def test_dialog(self):
+        app=QApplication.instance() or QApplication([])
+        ui=runpy.run_path(str(GUI/"blp_laboratory.pyw"))
+        data=palette(4,2,0,[b""]*3)
+        dialog=ui["GamePreview"](None,"test.blp",lambda _:data)
+        dialog.show()
+        app.processEvents()
+        dialog.sampling.setCurrentIndex(1)
+        dialog.lod.setValue(150)
+        self.assertIn("1.5",dialog.details.text())
+        dialog.alpha.setChecked(True)
+        self.assertFalse(dialog.preview.pixmap().isNull())
+        dialog.close()

@@ -1,4 +1,5 @@
-import sys,struct,re
+import sys,re
+from warcraft import decode_blp,inspect_texture
 from cutout import CutoutJob
 from appearance import THEMES,GlassBackdrop,enable_acrylic,supports_acrylic,fade_in
 from PySide6 import QtSvg  # Include Qt SVG support in the frozen application.
@@ -16,31 +17,6 @@ HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
 RES=Path(getattr(sys,"_MEIPASS",ROOT))
 EXT={".blp",".dds",".png",".jpg",".jpeg",".tga",".bmp"}
-def u32(d,o): return struct.unpack_from("<I",d,o)[0]
-def decode_blp(p,mip=0):
- d=p if isinstance(p,bytes) else Path(p).read_bytes()
- if len(d)<1180 or d[:4]!=b"BLP1": raise ValueError("Повреждённый BLP1")
- comp,ab,w,h,_,hm=[u32(d,x) for x in (4,8,12,16,20,24)]
- offs=[u32(d,28+4*i) for i in range(16)]; sizes=[u32(d,92+4*i) for i in range(16)]; count=1
- if hm:
-  while count<16 and offs[count] and sizes[count]: count+=1
- if mip>=count: raise ValueError("Mipmap отсутствует")
- off,size=offs[mip],sizes[mip]; mw,mh=max(1,w>>mip),max(1,h>>mip)
- if comp==0:
-  hs=u32(d,156); im=Image.open(BytesIO(d[160:160+hs]+d[off:off+size])).convert("RGBA")
-  if not ab: im.putalpha(255)
- else:
-  if comp!=1: raise ValueError("Неизвестное сжатие BLP1")
-  pal=d[156:1180]; n=mw*mh; ab=ab if ab in (1,4,8) else 0
-  na=n if ab==8 else ((n+1)//2 if ab==4 else ((n+7)//8 if ab==1 else 0))
-  idx=d[off:off+n]; a=d[off+n:off+n+na]; px=bytearray(n*4)
-  for i,k in enumerate(idx):
-   q=k*4; px[i*4:i*4+4]=bytes((pal[q+2],pal[q+1],pal[q],255))
-   if ab==8:px[i*4+3]=a[i]
-   elif ab==4:px[i*4+3]=((a[i>>1]>>((i&1)*4))&15)*17
-   elif ab==1:px[i*4+3]=255 if ((a[i>>3]>>(i&7))&1) else 0
-  im=Image.frombytes("RGBA",(mw,mh),bytes(px))
- return im,{"format":"BLP1","width":w,"height":h,"mips":count,"alpha":ab}
 def qpix(im):
  im=im.convert("RGBA"); return QPixmap.fromImage(QImage(im.tobytes(),im.width,im.height,im.width*4,QImage.Format_RGBA8888).copy())
 from functools import lru_cache
@@ -147,7 +123,7 @@ class Preview(QLabel):
         if hasattr(self.window(),"preview"):
             self.window().render()
 
-    def show_texture(self,image,zoom,checker,split):
+    def show_texture(self,image,zoom,checker,split,smooth=True):
         pix = (qpix(image) if not self.mode else
                cube(image,self.angle) if self.mode==1 else sphere(image,self.angle))
         size = self.size()-QSize(24,24)
@@ -165,7 +141,7 @@ class Preview(QLabel):
                 brush.fillRect(i,i,16,16,QColor("#435270"))
             brush.end()
             painter.fillRect(canvas.rect(),QBrush(tile))
-        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform,smooth)
         x,y = (size.width()-target.width())//2,(size.height()-target.height())//2
         painter.drawPixmap(x,y,target.width(),target.height(),pix)
         if split is not None:
@@ -177,6 +153,86 @@ class Preview(QLabel):
 
 def glyph(name):
  return QIcon(str(RES/"assets"/"icons"/(name+".svg")))
+
+class GamePreview(QDialog):
+    """Read-only check of the stored file, independent of editor changes."""
+    def __init__(self,parent,path,reader):
+        super().__init__(parent)
+        self.setWindowTitle("Warcraft III 1.26a • Текстура интерфейса")
+        self.resize(820,680)
+        self.path,self.reader=path,reader
+        self.images=[]
+        layout=QVBoxLayout(self)
+        title=QLabel(path)
+        title.setTextFormat(Qt.PlainText)
+        title.setObjectName("brand")
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addWidget(QLabel("Проверяется исходный файл без несохранённых правок. Загрузка BLP1 / TGA."))
+        bar=QHBoxLayout()
+        self.limit=QComboBox()
+        self.limit.addItem("Без ограничения",0)
+        for size in (2048,1024,512,256,128,64):
+            self.limit.addItem(f"{size} px",size)
+        self.sampling=QComboBox()
+        self.sampling.addItems(["Билинейная","Трилинейная","Ближайший пиксель"])
+        self.alpha=QCheckBox("Alpha")
+        for w in (QLabel("Лимит устройства"),self.limit,QLabel("Фильтрация"),self.sampling,self.alpha):
+            bar.addWidget(w)
+        layout.addLayout(bar)
+        self.preview=Preview()
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+        self.preview.setObjectName("preview")
+        layout.addWidget(self.preview,1)
+        row=QHBoxLayout()
+        self.lod=QSlider(Qt.Horizontal)
+        self.details=QLabel()
+        row.addWidget(self.details)
+        row.addWidget(self.lod,1)
+        layout.addLayout(row)
+        self.report=QLabel()
+        self.report.setTextFormat(Qt.PlainText)
+        self.report.setWordWrap(True)
+        layout.addWidget(self.report)
+        self.limit.currentIndexChanged.connect(self.reload)
+        self.sampling.currentIndexChanged.connect(self.render)
+        self.alpha.toggled.connect(self.render)
+        self.lod.valueChanged.connect(self.render)
+        self.reload()
+
+    def reload(self):
+        try:
+            self.images,self.first,name,notes=inspect_texture(self.path,self.reader,self.limit.currentData())
+        except Exception as exc:
+            self.images=[]
+            self.preview.clear()
+            self.report.setText(str(exc))
+            return
+        with QSignalBlocker(self.lod):
+            self.lod.setRange(0,100*(len(self.images)-1))
+            self.lod.setValue(0)
+            self.lod.setEnabled(len(self.images)>1)
+        status="Зелёная заглушка • исходная текстура не загружена"
+        if name:
+            status=("Загружено" if name==self.path else "Использована замена")+" • "+name
+        self.report.setText(status+"\n"+"\n".join(notes))
+        self.render()
+
+    def render(self,*args):
+        if not self.images:return
+        value=self.lod.value()/100
+        linear=self.sampling.currentIndex()==1
+        index=int(value) if linear else round(value)
+        im=self.images[index]
+        if linear and value>index:
+            other=self.images[index+1].resize(im.size,Image.Resampling.BILINEAR)
+            im=Image.blend(im,other,value-index)
+        level=self.first+(value if linear else index)
+        self.details.setText(f"Mipmap {level:g}   •   {im.width} × {im.height}")
+        if self.alpha.isChecked():im=im.getchannel("A").convert("RGBA")
+        self.preview.show_texture(im,1,True,None,smooth=self.sampling.currentIndex()!=2)
+
 
 class MapWindow(QDialog):
     def __init__(self,parent,path):
@@ -198,7 +254,7 @@ class MapWindow(QDialog):
         for text,action in [
             ("Поиск listfile",self.scan),("Подключить список…",self.external),
             ("Сохранить listfile…",self.save_list),("Экспорт",self.export),
-            ("Импорт",self.replace)]:
+            ("Импорт",self.replace),("Проверка 1.26a",self.game_preview)]:
             button=QPushButton(text)
             button.clicked.connect(action)
             row.addWidget(button)
@@ -283,6 +339,16 @@ class MapWindow(QDialog):
                 Path(f).write_bytes(b"\r\n".join(self.names)+b"\r\n")
                 self.note.setText(f"Сохранено имён: {len(self.names)} • {f}")
             except Exception as exc:QMessageBox.warning(self,"Listfile",str(exc))
+
+    def game_preview(self):
+        i=self.items.currentRow()
+        if i<0:return
+        lookup={display(n).casefold():n for n in self.entries}
+        def read(name):
+            return self.archive.read(lookup.get(name.casefold(),name.encode()))
+        dialog=GamePreview(self,display(self.entries[i]),read)
+        dialog.exec()
+        dialog.deleteLater()
 
     def image(self,i):
         data=self.archive.read(self.entries[i])
@@ -447,7 +513,13 @@ class Window(QMainWindow):
   tools.addWidget(QLabel("MIPMAP")); self.mip=QComboBox(); self.mip.addItem("0"); self.mip.currentIndexChanged.connect(self.change_mip); tools.addWidget(self.mip); tools.addStretch()
   a=QPushButton(glyph("alpha"),"Показать Alpha"); a.clicked.connect(self.toggle_alpha); tools.addWidget(a); cl.addLayout(tools); split.addWidget(center)
   right=self.panel("ИНСПЕКТОР"); rl=right.layout(); self.tabs=QTabWidget(); rl.addWidget(self.tabs)
-  info=QWidget(); il=QVBoxLayout(info); self.info=QLabel("Откройте текстуру"); self.info.setWordWrap(True); il.addWidget(self.info); check=QPushButton("Проверить целостность"); check.clicked.connect(self.validate); il.addWidget(check); il.addStretch(); self.tabs.addTab(info,"Свойства")
+  info=QWidget(); il=QVBoxLayout(info); self.info=QLabel("Откройте текстуру"); self.info.setWordWrap(True); il.addWidget(self.info); check=QPushButton("Проверить целостность"); check.clicked.connect(self.validate); il.addWidget(check)
+  game=QPushButton("Warcraft III 1.26a")
+  game.setProperty("kind","primary")
+  game.clicked.connect(self.game_preview)
+  il.addWidget(game)
+  il.addStretch()
+  self.tabs.addTab(info,"Свойства")
   self.job=self.before_ai=None
   at=QWidget()
   al=QVBoxLayout(at)
@@ -680,7 +752,7 @@ class Window(QMainWindow):
  def read_image(self,p,level=0):
   if p.suffix.lower() in (".blp",".dds"):
    data=p.read_bytes()
-   if data[:4]==b"BLP1":return decode_blp(p,level)
+   if data[:4]==b"BLP1":return decode_blp(data,level)
    return decode(data,level)
   with Image.open(p) as src:
    im=src.convert("RGBA")
@@ -835,10 +907,24 @@ class Window(QMainWindow):
   if self.alpha_mode:im=im.getchannel("A").convert("RGBA")
   (canvas or self.preview).show_texture(im,self.zoom,self.checker.isChecked(),self.divider.value() if self.compare.isChecked() else None)
 
+ def game_preview(self):
+  if not self.path:
+   self.status.setText("Сначала откройте текстуру")
+   return
+  source=self.path
+  def read(name):
+   target=source.with_name(name)
+   if not target.is_file():
+    target=next((x for x in source.parent.iterdir() if x.name.casefold()==name.casefold()),target)
+   return target.read_bytes()
+  dialog=GamePreview(self,source.name,read)
+  dialog.exec()
+  dialog.deleteLater()
+
  def validate(self):
   if not self.path:return
   try:
-   for i in range(self.meta["mips"]):self.read_image(self.path,i)
+   for i in range(self.meta.get("expected",self.meta["mips"])):self.read_image(self.path,i)
    QMessageBox.information(self,"Проверка","Все доступные уровни прочитаны")
   except Exception as e:QMessageBox.critical(self,"Ошибка проверки",str(e))
 
