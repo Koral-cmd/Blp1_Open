@@ -1,4 +1,5 @@
 import sys,struct,re
+from cutout import CutoutJob
 from mpq import Archive,display,import_copy,PSEUDO
 from PySide6.QtCore import QTimer
 from textures import decode,encode,batch_convert
@@ -433,7 +434,22 @@ class Window(QMainWindow):
   a=QPushButton("Показать Alpha"); a.clicked.connect(self.toggle_alpha); tools.addWidget(a); cl.addLayout(tools); split.addWidget(center)
   right=self.panel("ИНСПЕКТОР"); rl=right.layout(); self.tabs=QTabWidget(); rl.addWidget(self.tabs)
   info=QWidget(); il=QVBoxLayout(info); self.info=QLabel("Откройте текстуру"); self.info.setWordWrap(True); il.addWidget(self.info); check=QPushButton("Проверить целостность"); check.clicked.connect(self.validate); il.addWidget(check); il.addStretch(); self.tabs.addTab(info,"Свойства")
-  at=QWidget(); al=QVBoxLayout(at); al.addWidget(QLabel("КАНАЛ ПРОЗРАЧНОСТИ")); self.slider=QSlider(Qt.Horizontal); self.slider.setRange(0,100); self.slider.setValue(100); self.slider.valueChanged.connect(self.change_alpha); al.addWidget(self.slider); self.alabel=QLabel("100%"); al.addWidget(self.alabel); self.invert=QCheckBox("Инвертировать")
+  self.job=self.before_ai=None
+  at=QWidget()
+  al=QVBoxLayout(at)
+  airow=QHBoxLayout()
+  self.ai=QPushButton("Удалить фон ИИ")
+  self.ai.setProperty("kind","primary")
+  self.ai.setToolTip("Выделить объект и сохранить прозрачность в Alpha")
+  self.ai.setEnabled(False)
+  self.ai.clicked.connect(self.remove_background)
+  self.undo_ai=QPushButton("Отмена")
+  self.undo_ai.setEnabled(False)
+  self.undo_ai.clicked.connect(self.undo_cutout)
+  airow.addWidget(self.ai)
+  airow.addWidget(self.undo_ai)
+  al.addLayout(airow)
+  self.slider=QSlider(Qt.Horizontal); self.slider.setRange(0,100); self.slider.setValue(100); self.slider.valueChanged.connect(self.change_alpha); al.addWidget(self.slider); self.alabel=QLabel("100%"); al.addWidget(self.alabel); self.invert=QCheckBox("Инвертировать")
   self.invert.toggled.connect(self.change_alpha)
   al.addWidget(self.invert)
   for label,fn in [("Загрузить маску",self.import_mask),("Сбросить Alpha",self.reset_alpha)]:
@@ -441,7 +457,11 @@ class Window(QMainWindow):
    button.clicked.connect(fn)
    al.addWidget(button)
   al.addStretch()
-  self.tabs.addTab(at,"Alpha")
+  scroll=QScrollArea()
+  scroll.setFrameShape(QFrame.NoFrame)
+  scroll.setWidgetResizable(True)
+  scroll.setWidget(at)
+  self.tabs.addTab(scroll,"Alpha")
   an=QWidget(); anl=QVBoxLayout(an); self.analysis=QLabel("Цветовой анализ появится после открытия"); self.analysis.setWordWrap(True); anl.addWidget(self.analysis); anl.addStretch(); self.tabs.addTab(an,"Анализ")
   conv=QFrame(); conv.setObjectName("glass"); cv=QVBoxLayout(conv); cv.addWidget(QLabel("КОНВЕРТАЦИЯ")); self.format=QComboBox(); self.format.addItems(["PNG","BLP2","DDS"]); cv.addWidget(QLabel("Формат вывода")); cv.addWidget(self.format); self.codec=QComboBox()
   self.codec.addItems(["DXT5","DXT3","DXT1"])
@@ -559,15 +579,68 @@ class Window(QMainWindow):
  def change_mip(self,i):
   if self.path and i>=0:self.load(self.path,i)
 
+ def remove_background(self):
+  if self.im is None or self.job is not None:return
+  self.job=CutoutJob(self.im,self)
+  self.job.finished.connect(self.apply_cutout)
+  self.ai.setText("Выделяю объект…")
+  self.centralWidget().setEnabled(False)
+  self.setAcceptDrops(False)
+  self.status.setText("ИИ  •  УДАЛЕНИЕ ФОНА НА ЭТОМ КОМПЬЮТЕРЕ")
+  self.job.start()
+
+ def apply_cutout(self):
+  job,self.job=self.job,None
+  job.deleteLater()
+  self.centralWidget().setEnabled(True)
+  self.setAcceptDrops(True)
+  self.ai.setText("Удалить фон ИИ")
+  if job.image is not self.im:return
+  if job.error:
+   self.status.setText("ФОН НЕ ИЗМЕНЁН")
+   QMessageBox.warning(self,"Удаление фона",job.error)
+   return
+  self.before_ai=(self.mask,self.slider.value(),self.invert.isChecked())
+  self.mask=job.mask
+  self.restore_controls(100,False)
+  self.undo_ai.setEnabled(True)
+  self.alpha_mode=False
+  self.compare.setChecked(False)
+  self.keepalpha.setChecked(True)
+  self.checker.setChecked(True)
+  self.change_alpha()
+  self.status.setText("ФОН УДАЛЁН  •  ПРОВЕРЬТЕ КРАЯ И ЭКСПОРТИРУЙТЕ PNG С ПРОЗРАЧНОСТЬЮ")
+
+ def undo_cutout(self):
+  if self.before_ai is None:return
+  self.mask,value,invert=self.before_ai
+  self.before_ai=None
+  self.undo_ai.setEnabled(False)
+  self.restore_controls(value,invert)
+  self.change_alpha()
+  self.status.setText("УДАЛЕНИЕ ФОНА ОТМЕНЕНО")
+
+ def closeEvent(self,event):
+  if self.job is not None:
+   event.ignore()
+   return
+  super().closeEvent(event)
+
  def reset_alpha(self):
+  self.before_ai=None
+  self.undo_ai.setEnabled(False)
+  self.ai.setEnabled(self.original is not None)
   self.mask=None
+  self.restore_controls(100,False)
+  self.change_alpha()
+
+ def restore_controls(self,value,invert):
   for widget in (self.slider,self.invert):
    widget.blockSignals(True)
-  self.slider.setValue(100)
-  self.invert.setChecked(False)
+  self.slider.setValue(value)
+  self.invert.setChecked(invert)
   for widget in (self.slider,self.invert):
    widget.blockSignals(False)
-  self.change_alpha()
 
  def import_mask(self):
   if self.original is None:return
