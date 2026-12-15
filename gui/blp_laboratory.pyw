@@ -48,20 +48,20 @@ class Window(QMainWindow):
  def build(self):
   root=QWidget(); self.setCentralWidget(root); v=QVBoxLayout(root); v.setContentsMargins(18,16,18,14); v.setSpacing(12)
   head=QFrame(); head.setObjectName("glass"); h=QHBoxLayout(head); h.setContentsMargins(18,12,18,12)
-  mark=QLabel("◈"); mark.setObjectName("logo"); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III  /  TEXTURE WORKSPACE"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS EDITION"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
+  mark=QLabel("◈"); mark.setPixmap(self.windowIcon().pixmap(46,46)); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III  /  TEXTURE WORKSPACE"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS EDITION"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
   bar=QFrame(); bar.setObjectName("glass"); row=QHBoxLayout(bar)
   for text,fn,kind in [("＋ Открыть",self.open_file,"primary"),("▤ Папка",self.open_folder,"cyan"),("⇩ Экспорт PNG",self.export_png,"violet")]:
    b=QPushButton(text); b.setProperty("kind",kind); b.clicked.connect(fn); row.addWidget(b)
   row.addStretch(); v.addWidget(bar)
-  split=QSplitter(Qt.Horizontal); v.addWidget(split,1)
-  left=self.panel("БИБЛИОТЕКА ФАЙЛОВ"); ll=QVBoxLayout(left); self.files=QListWidget(); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
-  center=self.panel("ПРЕДПРОСМОТР ТЕКСТУРЫ"); cl=QVBoxLayout(center); self.preview=QLabel("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); cl.addWidget(self.preview,1)
+  split=QSplitter(Qt.Horizontal); split.setHandleWidth(12); v.addWidget(split,1)
+  left=self.panel("БИБЛИОТЕКА ФАЙЛОВ"); ll=left.layout(); self.files=QListWidget(); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
+  center=self.panel("ПРЕДПРОСМОТР ТЕКСТУРЫ"); cl=center.layout(); self.preview=QLabel("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored); cl.addWidget(self.preview,1)
   tools=QHBoxLayout(); self.zoomlabel=QLabel("100%"); tools.addWidget(self.zoomlabel)
   for text,fn in [("−",lambda:self.setzoom(.8)),("100%",lambda:self.setzoom(1,True)),("+",lambda:self.setzoom(1.25))]:
    b=QPushButton(text); b.clicked.connect(fn); tools.addWidget(b)
   tools.addWidget(QLabel("MIPMAP")); self.mip=QComboBox(); self.mip.addItem("0"); self.mip.currentIndexChanged.connect(self.change_mip); tools.addWidget(self.mip); tools.addStretch()
   a=QPushButton("Показать Alpha"); a.clicked.connect(self.toggle_alpha); tools.addWidget(a); cl.addLayout(tools); split.addWidget(center)
-  right=self.panel("ИНСПЕКТОР"); rl=QVBoxLayout(right); self.tabs=QTabWidget(); rl.addWidget(self.tabs)
+  right=self.panel("ИНСПЕКТОР"); rl=right.layout(); self.tabs=QTabWidget(); rl.addWidget(self.tabs)
   info=QWidget(); il=QVBoxLayout(info); self.info=QLabel("Откройте текстуру"); self.info.setWordWrap(True); il.addWidget(self.info); check=QPushButton("Проверить целостность"); check.clicked.connect(self.validate); il.addWidget(check); il.addStretch(); self.tabs.addTab(info,"Свойства")
   at=QWidget(); al=QVBoxLayout(at); al.addWidget(QLabel("КАНАЛ ПРОЗРАЧНОСТИ")); self.slider=QSlider(Qt.Horizontal); self.slider.setRange(0,100); self.slider.setValue(100); self.slider.valueChanged.connect(self.change_alpha); al.addWidget(self.slider); self.alabel=QLabel("100%"); al.addWidget(self.alabel); al.addStretch(); self.tabs.addTab(at,"Alpha")
   an=QWidget(); anl=QVBoxLayout(an); self.analysis=QLabel("Цветовой анализ появится после открытия"); self.analysis.setWordWrap(True); anl.addWidget(self.analysis); anl.addStretch(); self.tabs.addTab(an,"Анализ")
@@ -82,7 +82,7 @@ class Window(QMainWindow):
     if x.is_file() and x.suffix.lower() in EXT:self.add(x)
   elif p.suffix.lower() in EXT:
    if not any(self.files.item(i).data(Qt.UserRole)==str(p) for i in range(self.files.count())):
-    it=QListWidgetItem("◈  "+p.name); it.setData(Qt.UserRole,str(p)); self.files.addItem(it)
+    it=QListWidgetItem("◈  "+p.name); it.setData(Qt.UserRole,str(p)); self.files.addItem(it); self.files.setCurrentItem(it)
    self.load(p)
  def dragEnterEvent(self,e):
   if e.mimeData().hasUrls():e.acceptProposedAction()
@@ -101,7 +101,7 @@ class Window(QMainWindow):
      self.im=Image.open(out).convert("RGBA").copy()
     self.meta={"format":p.suffix.upper(),"width":self.im.width,"height":self.im.height,"mips":1,"alpha":8}
    else:self.im=Image.open(p).convert("RGBA"); self.meta={"format":p.suffix.upper(),"width":self.im.width,"height":self.im.height,"mips":1,"alpha":8}
-   self.original=self.im.copy(); self.slider.setValue(100); self.mip.clear(); self.mip.addItems([str(i) for i in range(self.meta["mips"])]); self.update_info(); self.render(); self.status.set("ОТКРЫТО  •  "+p.name)
+   self.original=self.im.copy(); self.slider.setValue(100); self.mip.blockSignals(True); self.mip.clear(); self.mip.addItems([str(i) for i in range(self.meta["mips"])]); self.mip.blockSignals(False); self.update_info(); self.render(); self.status.setText("ОТКРЫТО  •  "+p.name)
   except Exception as e:QMessageBox.critical(self,"Ошибка",str(e))
  def update_info(self):
   self.info.setText(f"<b>{self.path.name}</b><br><br>Формат: {self.meta['format']}<br>Размер: {self.im.width} × {self.im.height}<br>Alpha: {self.meta['alpha']} бит<br>Mipmap: {self.meta['mips']}<br>Файл: {self.path.stat().st_size/1024:.1f} KB")
@@ -109,9 +109,9 @@ class Window(QMainWindow):
  def render(self):
   if self.im is None:return
   im=self.im.getchannel("A").convert("RGBA") if self.alpha_mode else self.im
-  self.preview.setPixmap(qpix(im).scaled(self.preview.size()-QSize(24,24),Qt.KeepAspectRatio,Qt.SmoothTransformation)); self.preview.setText("")
+  self.preview.setPixmap(qpix(im).scaled((self.preview.size()-QSize(24,24))*self.zoom,Qt.KeepAspectRatio,Qt.SmoothTransformation))
  def resizeEvent(self,e):super().resizeEvent(e); self.render()
- def setzoom(self,f,reset=False):self.zoom=1 if reset else max(.1,min(8,self.zoom*f)); self.zoomlabel.setText(f"{int(self.zoom*100)}%")
+ def setzoom(self,f,reset=False):self.zoom=1 if reset else max(.1,min(8,self.zoom*f)); self.zoomlabel.setText(f"{int(self.zoom*100)}%"); self.render()
  def toggle_alpha(self):self.alpha_mode=not self.alpha_mode; self.render()
  def change_alpha(self,v):
   self.alabel.setText(f"{v}%")
@@ -130,7 +130,7 @@ class Window(QMainWindow):
  def export_png(self):
   if self.im is None:return
   f,_=QFileDialog.getSaveFileName(self,"Экспорт PNG",self.path.stem+".png","PNG (*.png)")
-  if f:self.im.save(f); self.status.set("PNG ЭКСПОРТИРОВАН")
+  if f:self.im.save(f); self.status.setText("PNG ЭКСПОРТИРОВАН")
  def convert(self):
   if self.format.currentText()=="PNG":self.export_png()
   else:QMessageBox.information(self,"Конвертация","Экспорт BLP1/BLP2/DDS будет подключён следующим проходом. Сейчас доступен PNG.")
@@ -138,7 +138,29 @@ class Window(QMainWindow):
   if self.path and self.path.suffix.lower()==".blp" and self.path.read_bytes()[:4]==b"BLP1":
    try:self.im,self.meta=decode_blp(self.path,i); self.original=self.im.copy(); self.update_info(); self.render()
    except Exception as e:QMessageBox.warning(self,"Mipmap",str(e))
-STYLE="""QMainWindow,QWidget{background:#071326;color:#eaf5ff;font-family:'Segoe UI'} QFrame#glass{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #213d60,stop:1 #10243f);border:1px solid #527ba5;border-radius:16px} QFrame#panel{background:#122742;border:1px solid #41698f;border-radius:16px} QLabel#logo{font-size:30px;color:#55eaff} QLabel#brand{font-size:25px;font-weight:900;color:#56e8f6;letter-spacing:1px} QLabel#muted{color:#a9c3df;font-size:10px;margin-left:14px} QLabel#badge{color:#d4b8ff;border:1px solid #8667bd;border-radius:9px;padding:8px;font-weight:800} QLabel#section{font-size:12px;font-weight:800;color:#ccecff;padding-bottom:8px} QLabel#preview{background:qradialgradient(cx:.5,cy:.4,r:.9,stop:0 #193655,stop:1 #08172b);border:1px solid #456d95;border-radius:14px;color:#9bb8d6;font-size:16px} QLabel#status{color:#a9c7e4;padding:8px;letter-spacing:1px} QPushButton{background:#203f64;border:1px solid #4b739c;border-radius:9px;padding:10px 14px;color:#eff8ff;font-weight:600} QPushButton:hover{background:#315e8a;border-color:#64d8f2} QPushButton[kind='primary']{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #247bf0,stop:1 #24bad5);border:0;font-weight:800} QPushButton[kind='cyan']{background:#155b70;border:1px solid #2b8ba2} QPushButton[kind='violet']{background:#62479b;border:1px solid #9677ce} QTabWidget::pane{border:1px solid #426b93;border-radius:10px;background:#102640} QTabBar::tab{background:#1a3452;color:#abc4df;padding:10px 14px;border:1px solid #41688e;border-radius:8px;margin:3px} QTabBar::tab:selected{background:#7656b6;color:white;border-color:#b69aff} QComboBox,QSpinBox{background:#102c49;border:1px solid #4b739b;border-radius:7px;padding:7px;color:#f1f8ff} QCheckBox{spacing:8px;padding:5px} QListWidget{background:#0b1d32;border:1px solid #3a6289;border-radius:10px;padding:6px} QListWidget::item{padding:9px;border-radius:7px} QListWidget::item:selected{background:#285e91} QSlider::groove:horizontal{height:6px;background:#294967;border-radius:3px} QSlider::handle:horizontal{background:#56e2f2;width:16px;margin:-5px 0;border-radius:8px} QProgressBar{background:#0b1c31;border:1px solid #31577e;border-radius:6px;height:12px} QProgressBar::chunk{background:#38cce5;border-radius:5px}"""
+STYLE="""
+QWidget {color:#ebf4ff; background:transparent; font-size:13px}
+QMainWindow {background:qlineargradient(x1:0,y1:0,x2:1,y2:0.65,stop:0 #105570,stop:0.34 #101e39,stop:0.65 #141b38,stop:1 #462f70)}
+QFrame#glass,QFrame#panel {
+ background:qlineargradient(x1:0,y1:0,x2:0.45,y2:1,stop:0 rgba(198,235,255,36),stop:1 rgba(12,21,49,115));
+ border:1px solid rgba(198,228,255,52);border-top-color:rgba(224,248,255,105);border-radius:16px}
+#brand {font-size:21px;font-weight:700;letter-spacing:1px}
+#muted,#status {color:#b9daef;font-size:11px;letter-spacing:1px;padding:4px 10px}
+#badge {background:rgba(163,137,255,36);color:#e4dcff;border:1px solid #8277bb;border-radius:13px;padding:6px 14px;font-size:11px}
+#section {color:#abeaff;font-weight:700;letter-spacing:1px;font-size:12px;padding:5px 0 10px}
+#preview,QListWidget,QTabWidget::pane {background:rgba(3,10,30,125);border:1px solid rgba(163,209,255,40);border-radius:11px}
+QListWidget::item {padding:10px 6px}
+QListWidget::item:selected,QTabBar::tab:selected {background:rgba(88,209,255,52);color:#bcf7ff;border-radius:7px}
+QTabBar::tab {border:none;background:transparent;padding:8px;color:#c5d5ef}
+QPushButton,QComboBox,QSpinBox {background:rgba(190,216,255,24);border:1px solid rgba(198,227,255,55);border-radius:9px;padding:8px 12px}
+QPushButton[kind="primary"] {background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #75e8ff,stop:1 #90b8ff);color:#0a2141;font-weight:bold}
+QPushButton[kind="violet"] {background:rgba(172,134,255,70)}
+QPushButton:hover,QComboBox:hover,QSpinBox:hover {border-color:#84eaff}
+QPushButton:pressed {background:#5277ac;color:white}
+QComboBox QAbstractItemView,QMessageBox,QDialog,QToolTip {background:#192a49;color:white}
+QSplitter::handle {width:12px}
+QCheckBox {spacing:8px;padding:3px}
+"""
 def main():
  app=QApplication(sys.argv); app.setStyle("Fusion"); w=Window(); w.show(); sys.exit(app.exec())
 if __name__=="__main__":main()
