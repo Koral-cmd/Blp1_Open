@@ -1,4 +1,5 @@
-import sys,struct,tempfile,subprocess
+import sys,struct
+from textures import decode,encode
 from pathlib import Path
 from io import BytesIO
 from PIL import Image
@@ -75,8 +76,19 @@ class Window(QMainWindow):
    b=QPushButton(text); b.setProperty("kind",kind); b.clicked.connect(fn); row.addWidget(b)
   row.addStretch(); v.addWidget(bar)
   split=QSplitter(Qt.Horizontal); split.setHandleWidth(12); v.addWidget(split,1)
-  left=self.panel("БИБЛИОТЕКА ФАЙЛОВ"); ll=left.layout(); self.files=QListWidget(); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
+  left=self.panel("БИБЛИОТЕКА ФАЙЛОВ"); ll=left.layout(); self.files=QListWidget(); self.files.setIconSize(QSize(48,48)); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
   center=self.panel("ПРЕДПРОСМОТР ТЕКСТУРЫ"); cl=center.layout(); self.preview=QLabel("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored); cl.addWidget(self.preview,1)
+  compare=QHBoxLayout()
+  self.compare=QCheckBox("Сравнить")
+  self.divider=QSlider(Qt.Horizontal)
+  self.divider.setValue(50)
+  self.divider.setMaximum(100)
+  self.divider.setEnabled(False)
+  self.compare.toggled.connect(self.divider.setEnabled)
+  self.compare.toggled.connect(self.render)
+  self.divider.valueChanged.connect(self.render)
+  for widget in (self.compare,QLabel("До"),self.divider,QLabel("После")):compare.addWidget(widget)
+  cl.addLayout(compare)
   tools=QHBoxLayout(); self.zoomlabel=QLabel("100%"); tools.addWidget(self.zoomlabel)
   for text,fn in [("−",lambda:self.setzoom(.8)),("100%",lambda:self.setzoom(1,True)),("+",lambda:self.setzoom(1.25))]:
    b=QPushButton(text); b.clicked.connect(fn); tools.addWidget(b)
@@ -84,9 +96,24 @@ class Window(QMainWindow):
   a=QPushButton("Показать Alpha"); a.clicked.connect(self.toggle_alpha); tools.addWidget(a); cl.addLayout(tools); split.addWidget(center)
   right=self.panel("ИНСПЕКТОР"); rl=right.layout(); self.tabs=QTabWidget(); rl.addWidget(self.tabs)
   info=QWidget(); il=QVBoxLayout(info); self.info=QLabel("Откройте текстуру"); self.info.setWordWrap(True); il.addWidget(self.info); check=QPushButton("Проверить целостность"); check.clicked.connect(self.validate); il.addWidget(check); il.addStretch(); self.tabs.addTab(info,"Свойства")
-  at=QWidget(); al=QVBoxLayout(at); al.addWidget(QLabel("КАНАЛ ПРОЗРАЧНОСТИ")); self.slider=QSlider(Qt.Horizontal); self.slider.setRange(0,100); self.slider.setValue(100); self.slider.valueChanged.connect(self.change_alpha); al.addWidget(self.slider); self.alabel=QLabel("100%"); al.addWidget(self.alabel); al.addStretch(); self.tabs.addTab(at,"Alpha")
+  at=QWidget(); al=QVBoxLayout(at); al.addWidget(QLabel("КАНАЛ ПРОЗРАЧНОСТИ")); self.slider=QSlider(Qt.Horizontal); self.slider.setRange(0,100); self.slider.setValue(100); self.slider.valueChanged.connect(self.change_alpha); al.addWidget(self.slider); self.alabel=QLabel("100%"); al.addWidget(self.alabel); self.invert=QCheckBox("Инвертировать")
+  self.invert.toggled.connect(self.change_alpha)
+  al.addWidget(self.invert)
+  for label,fn in [("Загрузить маску",self.import_mask),("Сбросить Alpha",self.reset_alpha)]:
+   button=QPushButton(label)
+   button.clicked.connect(fn)
+   al.addWidget(button)
+  al.addStretch()
+  self.tabs.addTab(at,"Alpha")
   an=QWidget(); anl=QVBoxLayout(an); self.analysis=QLabel("Цветовой анализ появится после открытия"); self.analysis.setWordWrap(True); anl.addWidget(self.analysis); anl.addStretch(); self.tabs.addTab(an,"Анализ")
-  conv=QFrame(); conv.setObjectName("glass"); cv=QVBoxLayout(conv); cv.addWidget(QLabel("КОНВЕРТАЦИЯ")); self.format=QComboBox(); self.format.addItems(["PNG","BLP1","BLP2","DDS"]); cv.addWidget(QLabel("Формат вывода")); cv.addWidget(self.format); self.quality=QSpinBox(); self.quality.setRange(1,100); self.quality.setValue(90); cv.addWidget(QLabel("Качество JPEG")); cv.addWidget(self.quality); self.mips=QCheckBox("Создавать mipmap"); self.mips.setChecked(True); cv.addWidget(self.mips); self.keepalpha=QCheckBox("Сохранять Alpha"); self.keepalpha.setChecked(True); cv.addWidget(self.keepalpha); go=QPushButton("КОНВЕРТИРОВАТЬ"); go.setProperty("kind","primary"); go.clicked.connect(self.convert); cv.addWidget(go); rl.addWidget(conv); split.addWidget(right); right.setMinimumWidth(265); right.setMaximumWidth(350); split.setSizes([230,930,310])
+  conv=QFrame(); conv.setObjectName("glass"); cv=QVBoxLayout(conv); cv.addWidget(QLabel("КОНВЕРТАЦИЯ")); self.format=QComboBox(); self.format.addItems(["PNG","BLP2","DDS"]); cv.addWidget(QLabel("Формат вывода")); cv.addWidget(self.format); self.codec=QComboBox()
+  self.codec.addItems(["DXT5","DXT3","DXT1"])
+  self.codec.setToolTip("DXT5 • 8 бит Alpha / DXT3 • 4 бита / DXT1 • 1 бит")
+  cv.addWidget(self.codec)
+  self.mips=QCheckBox("Создавать mipmap"); self.mips.setChecked(True); cv.addWidget(self.mips); self.keepalpha=QCheckBox("Сохранять Alpha"); self.keepalpha.setChecked(True); cv.addWidget(self.keepalpha); go=QPushButton("КОНВЕРТИРОВАТЬ"); go.setProperty("kind","primary"); go.clicked.connect(self.convert); cv.addWidget(go); rl.addWidget(conv); split.addWidget(right); right.setMinimumWidth(265); right.setMaximumWidth(350); split.setSizes([230,930,310])
+  for box in (self.format,self.codec):box.currentIndexChanged.connect(self.invalidate)
+  for check in (self.keepalpha,self.mips):check.toggled.connect(self.invalidate)
+  self.invalidate()
   self.status=QLabel("ГОТОВО  •  ПЕРЕТАЩИТЕ ТЕКСТУРУ В ОКНО"); self.status.setObjectName("status"); v.addWidget(self.status)
  def open_file(self):
   f,_=QFileDialog.getOpenFileName(self,"Открыть","","Textures (*.blp *.dds *.png *.jpg *.jpeg *.tga *.bmp)")
@@ -103,62 +130,141 @@ class Window(QMainWindow):
     if x.is_file() and x.suffix.lower() in EXT:self.add(x)
   elif p.suffix.lower() in EXT:
    if not any(self.files.item(i).data(Qt.UserRole)==str(p) for i in range(self.files.count())):
-    it=QListWidgetItem("◈  "+p.name); it.setData(Qt.UserRole,str(p)); self.files.addItem(it); self.files.setCurrentItem(it)
+    it=QListWidgetItem(p.name); it.setData(Qt.UserRole,str(p)); self.files.addItem(it); self.files.setCurrentItem(it)
    self.load(p)
  def dragEnterEvent(self,e):
   if e.mimeData().hasUrls():e.acceptProposedAction()
  def dropEvent(self,e):
   for u in e.mimeData().urls():self.add(Path(u.toLocalFile()))
- def load(self,p):
+ def read_image(self,p,level=0):
+  if p.suffix.lower() in (".blp",".dds"):
+   data=p.read_bytes()
+   if data[:4]==b"BLP1":return decode_blp(p,level)
+   return decode(data,level)
+  with Image.open(p) as src:
+   im=src.convert("RGBA")
+   return im,dict(format=src.format,width=im.width,height=im.height,mips=1,alpha=8)
+
+ def load(self,p,level=0):
   try:
+   im,meta=self.read_image(p,level)
    self.path=p
-   if p.suffix.lower()==".blp" and p.read_bytes()[:4]==b"BLP1":self.im,self.meta=decode_blp(p)
-   elif p.suffix.lower() in (".blp",".dds"):
-    exe=next((x for x in (RES/"blp1_open.exe",RES/"blp1_open",ROOT/"blp1_open.exe") if x.exists()),None)
-    if not exe:raise RuntimeError("Не найден Rust Core blp1_open.exe")
-    with tempfile.TemporaryDirectory() as td:
-     out=Path(td)/"preview.png"; cmd="dds-to-png" if p.suffix.lower()==".dds" else "to-png"; z=subprocess.run([str(exe),cmd,str(p),str(out)],capture_output=True,text=True)
-     if z.returncode:raise RuntimeError(z.stderr or z.stdout)
-     self.im=Image.open(out).convert("RGBA").copy()
-    self.meta={"format":p.suffix.upper(),"width":self.im.width,"height":self.im.height,"mips":1,"alpha":8}
-   else:self.im=Image.open(p).convert("RGBA"); self.meta={"format":p.suffix.upper(),"width":self.im.width,"height":self.im.height,"mips":1,"alpha":8}
-   self.original=self.im.copy(); self.slider.setValue(100); self.mip.blockSignals(True); self.mip.clear(); self.mip.addItems([str(i) for i in range(self.meta["mips"])]); self.mip.blockSignals(False); self.update_info(); self.render(); self.status.setText("ОТКРЫТО  •  "+p.name)
+   self.im,self.meta=im,meta
+   self.original=im.copy()
+   self.mask=None
+   self.reset_alpha()
+   self.mip.blockSignals(True)
+   self.mip.clear()
+   self.mip.addItems([str(i) for i in range(meta["mips"])])
+   self.mip.setCurrentIndex(level)
+   self.mip.blockSignals(False)
+   item=self.files.currentItem()
+   if item and item.data(Qt.UserRole)==str(p) and item.icon().isNull():
+    thumb=im.copy()
+    thumb.thumbnail((48,48))
+    item.setIcon(QIcon(qpix(thumb)))
+   self.update_info()
+   self.status.setText("ОТКРЫТО  •  "+p.name)
+  except Exception as e:QMessageBox.critical(self,"Ошибка",str(e))
+
+ def change_mip(self,i):
+  if self.path and i>=0:self.load(self.path,i)
+
+ def reset_alpha(self):
+  self.mask=None
+  for widget in (self.slider,self.invert):
+   widget.blockSignals(True)
+  self.slider.setValue(100)
+  self.invert.setChecked(False)
+  for widget in (self.slider,self.invert):
+   widget.blockSignals(False)
+  self.change_alpha()
+
+ def import_mask(self):
+  if self.original is None:return
+  f,_=QFileDialog.getOpenFileName(self,"Маска яркости","","Images (*.png *.bmp *.jpg *.tga)")
+  if not f:return
+  try:
+   with Image.open(f) as src:
+    if src.size!=self.original.size:raise ValueError("Размер маски должен совпадать с текстурой")
+    self.mask=src.convert("L")
+   self.change_alpha()
+  except Exception as e:QMessageBox.warning(self,"Alpha",str(e))
+
+ def change_alpha(self,*args):
+  v=self.slider.value()
+  self.alabel.setText(f"Непрозрачность   {v}%")
+  if self.original is None:return
+  self.im=self.original.copy()
+  mask=self.mask if self.mask is not None else self.original.getchannel("A")
+  invert=self.invert.isChecked()
+  self.im.putalpha(mask.point(lambda a:round((255-a if invert else a)*v/100)))
+  self.invalidate()
+
+ def encoded(self):
+  if self.payload is None:
+   self.payload=encode(self.im,self.format.currentText(),self.codec.currentText(),self.mips.isChecked(),self.keepalpha.isChecked())
+  return self.payload
+
+ def invalidate(self,*args):
+  self.payload=self.result=None
+  compressed=self.format.currentText()!="PNG"
+  self.codec.setEnabled(compressed)
+  self.mips.setEnabled(compressed)
+  self.compare.setEnabled(compressed and self.im is not None)
+  if not compressed:self.compare.setChecked(False)
+  self.render()
+
+ def render(self,*args):
+  if self.im is None:return
+  im=self.im
+  if self.compare.isChecked():
+   try:
+    if self.result is None:self.result=decode(self.encoded())[0]
+    split=round(im.width*self.divider.value()/100)
+    im=im.copy()
+    im.paste(self.result.crop((split,0,im.width,im.height)),(split,0))
+   except Exception as e:
+    self.compare.setChecked(False)
+    QMessageBox.warning(self,"Сравнение",str(e))
+    return
+  if self.alpha_mode:im=im.getchannel("A").convert("RGBA")
+  pix=qpix(im).scaled((self.preview.size()-QSize(24,24))*self.zoom,Qt.KeepAspectRatio,Qt.SmoothTransformation)
+  if self.compare.isChecked() and not pix.isNull():
+   pen=QPainter(pix)
+   x=round(pix.width()*self.divider.value()/100)
+   pen.setPen(QColor("#adf6ff"))
+   pen.drawLine(x,0,x,pix.height())
+   pen.end()
+  self.preview.setPixmap(pix)
+
+ def validate(self):
+  if not self.path:return
+  try:
+   for i in range(self.meta["mips"]):self.read_image(self.path,i)
+   QMessageBox.information(self,"Проверка","Все доступные уровни прочитаны")
+  except Exception as e:QMessageBox.critical(self,"Ошибка проверки",str(e))
+
+ def convert(self):
+  if self.im is None:return
+  fmt=self.format.currentText()
+  ext={"PNG":"png","DDS":"dds","BLP2":"blp"}[fmt]
+  f,_=QFileDialog.getSaveFileName(self,"Конвертация",self.path.stem+"_out."+ext,f"{fmt} (*.{ext})")
+  if not f:return
+  try:
+   Path(f).write_bytes(self.encoded())
+   self.status.setText("СОХРАНЕНО  •  "+f)
   except Exception as e:QMessageBox.critical(self,"Ошибка",str(e))
  def update_info(self):
   self.info.setText(f"<b>{self.path.name}</b><br><br>Формат: {self.meta['format']}<br>Размер: {self.im.width} × {self.im.height}<br>Alpha: {self.meta['alpha']} бит<br>Mipmap: {self.meta['mips']}<br>Файл: {self.path.stat().st_size/1024:.1f} KB")
   colors=len(self.im.convert("RGB").getcolors(maxcolors=1000000) or []); self.analysis.setText(f"РАЗМЕРЫ  {self.im.width} × {self.im.height}\n\nУНИКАЛЬНЫЕ ЦВЕТА  {colors:,}\n\nALPHA  {'ЕСТЬ' if self.meta['alpha'] else 'НЕТ'}")
- def render(self):
-  if self.im is None:return
-  im=self.im.getchannel("A").convert("RGBA") if self.alpha_mode else self.im
-  self.preview.setPixmap(qpix(im).scaled((self.preview.size()-QSize(24,24))*self.zoom,Qt.KeepAspectRatio,Qt.SmoothTransformation))
  def resizeEvent(self,e):super().resizeEvent(e); self.render()
  def setzoom(self,f,reset=False):self.zoom=1 if reset else max(.1,min(8,self.zoom*f)); self.zoomlabel.setText(f"{int(self.zoom*100)}%"); self.render()
  def toggle_alpha(self):self.alpha_mode=not self.alpha_mode; self.render()
- def change_alpha(self,v):
-  self.alabel.setText(f"{v}%")
-  if self.original:self.im=self.original.copy(); self.im.putalpha(self.im.getchannel("A").point(lambda a:int(a*v/100))); self.render()
- def change_mip(self,i):
-  if self.path and self.path.suffix.lower()==".blp" and self.path.read_bytes()[:4]==b"BLP1":
-   try:self.im,self.meta=decode_blp(self.path,i); self.original=self.im.copy(); self.update_info(); self.render()
-   except Exception as e:QMessageBox.warning(self,"Mipmap",str(e))
- def validate(self):
-  if not self.path:return
-  try:
-   if self.path.suffix.lower()==".blp":decode_blp(self.path); msg="BLP1 header and mipmap are readable."
-   else:Image.open(self.path).verify(); msg="Image is readable."
-   QMessageBox.information(self,"Проверка",msg)
-  except Exception as e:QMessageBox.critical(self,"Ошибка проверки",str(e))
  def export_png(self):
   if self.im is None:return
   f,_=QFileDialog.getSaveFileName(self,"Экспорт PNG",self.path.stem+".png","PNG (*.png)")
   if f:self.im.save(f); self.status.setText("PNG ЭКСПОРТИРОВАН")
- def convert(self):
-  if self.format.currentText()=="PNG":self.export_png()
-  else:QMessageBox.information(self,"Конвертация","Экспорт BLP1/BLP2/DDS будет подключён следующим проходом. Сейчас доступен PNG.")
- def change_mip(self,i): 
-  if self.path and self.path.suffix.lower()==".blp" and self.path.read_bytes()[:4]==b"BLP1":
-   try:self.im,self.meta=decode_blp(self.path,i); self.original=self.im.copy(); self.update_info(); self.render()
-   except Exception as e:QMessageBox.warning(self,"Mipmap",str(e))
 STYLE="""
 QWidget {color:#ebf4ff; background:transparent; font-size:13px}
 QFrame#glass,QFrame#panel {
