@@ -1,6 +1,6 @@
 import sys,re
 from warcraft import decode_blp,inspect_texture
-from cutout import CutoutJob
+from cutout import CutoutJob, border_color, color_mask, excessive_removal
 from appearance import THEMES,GlassBackdrop,enable_acrylic,supports_acrylic,fade_in
 from PySide6 import QtSvg  # Include Qt SVG support in the frozen application.
 from mpq import Archive,display,import_copy,PSEUDO
@@ -153,6 +153,86 @@ class Preview(QLabel):
 
 def glyph(name):
  return QIcon(str(RES/"assets"/"icons"/(name+".svg")))
+
+class ColorPicker(Preview):
+    def mousePressEvent(self,event):
+        if event.button()!=Qt.LeftButton:return
+        image=self.window().source
+        frame=self.size()-QSize(24,24)
+        size=QSize(*image.size).scaled(frame,Qt.KeepAspectRatio)
+        x=int(event.position().x())-(self.width()-frame.width())//2-(frame.width()-size.width())//2
+        y=int(event.position().y())-(self.height()-frame.height())//2-(frame.height()-size.height())//2
+        if 0<=x<size.width() and 0<=y<size.height():
+            self.window().color=image.getpixel((x*image.width//size.width(),y*image.height//size.height()))[:3]
+            self.window().render()
+
+
+class UVDialog(QDialog):
+    def __init__(self,parent,source):
+        super().__init__(parent)
+        self.setWindowTitle("Удаление фона по цвету • UV")
+        self.resize(990,640)
+        self.source=source
+        self.color=border_color(source)
+        self.sample=source.copy()
+        self.sample.thumbnail((960,960),Image.Resampling.NEAREST)
+        layout=QVBoxLayout(self)
+        layout.addWidget(QLabel("Щёлкните по фону слева. Выбранный цвет удалится по всей текстуре, включая промежутки между деталями."))
+        row=QHBoxLayout()
+        self.left=ColorPicker()
+        self.left.setCursor(Qt.CrossCursor)
+        self.right=Preview()
+        for label,widget in [("Исходник  •  Пипетка",self.left),("Результат  •  Прозрачность",self.right)]:
+            col=QVBoxLayout()
+            col.addWidget(QLabel(label))
+            widget.setObjectName("preview")
+            widget.setAlignment(Qt.AlignCenter)
+            widget.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+            col.addWidget(widget,1)
+            row.addLayout(col,1)
+        layout.addLayout(row,1)
+        options=QHBoxLayout()
+        self.swatch=QLabel()
+        options.addWidget(self.swatch)
+        self.tolerance=QSpinBox()
+        self.softness=QSpinBox()
+        for text,field in [("Допуск",self.tolerance),("Смягчение",self.softness)]:
+            options.addWidget(QLabel(text))
+            field.setRange(0,255)
+            field.valueChanged.connect(self.render)
+            options.addWidget(field)
+        options.addStretch()
+        cancel=QPushButton("Отмена")
+        cancel.clicked.connect(self.reject)
+        options.addWidget(cancel)
+        self.apply=QPushButton("Применить")
+        self.apply.setProperty("kind","primary")
+        self.apply.clicked.connect(self.accept)
+        options.addWidget(self.apply)
+        layout.addLayout(options)
+        self.preview=self.right
+        self.render()
+
+    def make_mask(self,image):
+        return color_mask(image,self.color,self.tolerance.value(),self.softness.value())
+
+    def render(self,*args):
+        color=QColor(*self.color)
+        self.swatch.setText(color.name().upper())
+        ink="#101622" if color.lightness()>135 else "#ffffff"
+        self.swatch.setStyleSheet(f"background:{color.name()};color:{ink};padding:8px;border:1px solid #8da3bc;border-radius:6px")
+        result=self.sample.copy()
+        result.putalpha(self.make_mask(self.sample))
+        self.left.show_texture(self.sample,1,True,None,smooth=False)
+        self.right.show_texture(result,1,True,None,smooth=False)
+
+    def accept(self):
+        self.mask=self.make_mask(self.source)
+        if not self.mask.getbbox():
+            QMessageBox.warning(self,"Фон","Исчезнет вся текстура. Уменьшите допуск или выберите другой цвет.")
+            return
+        super().accept()
+
 
 class GamePreview(QDialog):
     """Read-only check of the stored file, independent of editor changes."""
@@ -477,6 +557,16 @@ class Window(QMainWindow):
   self.view.currentIndexChanged.connect(self.switch_view)
   split=QSplitter(Qt.Horizontal); split.setHandleWidth(12); v.addWidget(split,1)
   left=self.panel("БИБЛИОТЕКА"); ll=left.layout(); self.files=QListWidget(); self.files.setIconSize(QSize(48,48)); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
+  self.map_button=QPushButton(glyph("map"),"Открыть карту")
+  self.map_button.setToolTip("Карты Warcraft III (*.w3x, *.w3m)")
+  self.map_button.clicked.connect(lambda:self.open_map())
+  ll.insertWidget(1,self.map_button)
+  self.clear_button=QPushButton("Очистить библиотеку")
+  self.clear_button.setToolTip("Закрыть вкладки и очистить список. Файлы останутся на диске.")
+  self.clear_button.clicked.connect(self.clear_library)
+  ll.addWidget(self.clear_button)
+  self.files.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+  self.files.setTextElideMode(Qt.ElideMiddle)
   center=self.panel("ПРОСМОТР"); cl=center.layout(); self.preview=Preview("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored); cl.addWidget(self.preview,1)
   controls=QHBoxLayout()
   controls.addWidget(cl.takeAt(0).widget())
@@ -523,10 +613,16 @@ class Window(QMainWindow):
   self.job=self.before_ai=None
   at=QWidget()
   al=QVBoxLayout(at)
+  self.uv=QPushButton("Убрать фон по цвету • UV")
+  self.uv.setProperty("kind","primary")
+  self.uv.setToolTip("Для развёрток с однотонным фоном. Выберите цвет пипеткой.")
+  self.uv.clicked.connect(self.remove_color)
+  self.uv.setEnabled(False)
+  al.addWidget(self.uv)
   airow=QHBoxLayout()
   self.ai=QPushButton("Удалить фон ИИ")
-  self.ai.setProperty("kind","primary")
-  self.ai.setToolTip("Выделить объект и сохранить прозрачность в Alpha")
+  self.ai.setToolTip("Для одиночного объекта")
+
   self.ai.setEnabled(False)
   self.ai.clicked.connect(self.remove_background)
   self.undo_ai=QPushButton("Отмена")
@@ -634,6 +730,32 @@ class Window(QMainWindow):
 
  def activate_document(self,index):
   if index>=0:self.load(self.docs.tabData(index))
+
+ def clear_library(self):
+  if self.job is not None or not self.files.count():return
+  changed=any(s[0] is not None or s[1]!=100 or s[2] for s in self.edits.values())
+  if self.path:
+   changed=changed or self.mask is not None or self.slider.value()!=100 or self.invert.isChecked()
+  if changed and QMessageBox.question(self,"Очистить библиотеку","Закрыть все вкладки и сбросить правки Alpha? Файлы останутся на диске.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+  self.edits.clear()
+  self.levels.clear()
+  with QSignalBlocker(self.docs):
+   while self.docs.count():self.docs.removeTab(self.docs.count()-1)
+  self.docs.hide()
+  self.files.clear()
+  self.path=self.im=self.original=self.payload=self.result=None
+  self.meta={}
+  self.alpha_mode=False
+  self.compare.setChecked(False)
+  self.reset_alpha()
+  self.invalidate()
+  self.zoom=1
+  self.zoomlabel.setText("100%")
+  with QSignalBlocker(self.mip):self.mip.clear()
+  self.preview.setText("Перетащите текстуру или карту W3X / W3M")
+  self.info.setText("Откройте текстуру")
+  self.analysis.clear()
+  self.status.setText("Библиотека очищена. Файлы на диске сохранены.")
 
  def close_document(self,index):
   if index<0 or self.job is not None:return
@@ -743,7 +865,7 @@ class Window(QMainWindow):
     if x.is_file() and x.suffix.lower() in EXT:self.add(x)
   elif p.suffix.lower() in EXT:
    if not any(self.files.item(i).data(Qt.UserRole)==str(p) for i in range(self.files.count())):
-    it=QListWidgetItem(p.name); it.setData(Qt.UserRole,str(p)); self.files.addItem(it); self.files.setCurrentItem(it)
+    it=QListWidgetItem(p.name); it.setToolTip(str(p)); it.setData(Qt.UserRole,str(p)); self.files.addItem(it); self.files.setCurrentItem(it)
    self.load(p)
  def dragEnterEvent(self,e):
   if e.mimeData().hasUrls():e.acceptProposedAction()
@@ -772,6 +894,7 @@ class Window(QMainWindow):
    self.original=im.copy()
    self.mask,value,invert,self.before_ai,self.zoom,self.alpha_mode=self.edits.pop((p,level),(None,100,False,None,1,False))
    self.zoomlabel.setText(f"{int(self.zoom*100)}%")
+   self.uv.setEnabled(True)
    self.ai.setEnabled(True)
    self.undo_ai.setEnabled(self.before_ai is not None)
    self.restore_controls(value,invert)
@@ -814,8 +937,29 @@ class Window(QMainWindow):
    self.status.setText("ФОН НЕ ИЗМЕНЁН")
    QMessageBox.warning(self,"Удаление фона",job.error)
    return
+  if excessive_removal(self.im,job.mask):
+   self.status.setText("ИИ выделил меньше 20% исходной непрозрачности")
+   prompt=QMessageBox(self)
+   prompt.setWindowTitle("Проверить выделение")
+   prompt.setText("ИИ убирает больше 80% непрозрачности. Для UV-развёрток лучше выбрать фон по цвету.")
+   picker=prompt.addButton("Пипетка UV",QMessageBox.ActionRole)
+   proceed=prompt.addButton("Применить ИИ",QMessageBox.AcceptRole)
+   prompt.addButton("Отмена",QMessageBox.RejectRole)
+   prompt.setDefaultButton(picker)
+   prompt.exec()
+   if prompt.clickedButton()==picker:self.remove_color()
+   if prompt.clickedButton()!=proceed:return
+  self.apply_mask(job.mask)
+
+ def remove_color(self):
+  if self.im is None or self.job is not None:return
+  dialog=UVDialog(self,self.im)
+  if dialog.exec()==QDialog.Accepted:self.apply_mask(dialog.mask)
+  dialog.deleteLater()
+
+ def apply_mask(self,mask):
   self.before_ai=(self.mask,self.slider.value(),self.invert.isChecked())
-  self.mask=job.mask
+  self.mask=mask
   self.restore_controls(100,False)
   self.undo_ai.setEnabled(True)
   self.alpha_mode=False
@@ -843,6 +987,7 @@ class Window(QMainWindow):
  def reset_alpha(self):
   self.before_ai=None
   self.undo_ai.setEnabled(False)
+  self.uv.setEnabled(self.original is not None)
   self.ai.setEnabled(self.original is not None)
   self.mask=None
   self.restore_controls(100,False)
@@ -885,6 +1030,8 @@ class Window(QMainWindow):
  def invalidate(self,*args):
   self.payload=self.result=None
   compressed=self.format.currentText()!="PNG"
+  self.codec.setVisible(compressed)
+  self.mips.setVisible(compressed)
   self.codec.setEnabled(compressed)
   self.mips.setEnabled(compressed)
   self.compare.setEnabled(not self.preview.mode and compressed and self.im is not None)
@@ -946,7 +1093,11 @@ class Window(QMainWindow):
  def export_png(self):
   if self.im is None:return
   f,_=QFileDialog.getSaveFileName(self,"Экспорт PNG",self.path.stem+".png","PNG (*.png)")
-  if f:self.im.save(f); self.status.setText("PNG ЭКСПОРТИРОВАН")
+  if not f:return
+  try:
+   Path(f).write_bytes(encode(self.im,"PNG",None,False,self.keepalpha.isChecked()))
+   self.status.setText("PNG ЭКСПОРТИРОВАН")
+  except OSError as exc:QMessageBox.warning(self,"Экспорт PNG",str(exc))
 STYLE="""
 QWidget {color:#ebf4ff; background:transparent; font-size:13px}
 QFrame#glass,QFrame#panel {

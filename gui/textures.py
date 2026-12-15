@@ -69,7 +69,7 @@ def encode(image, fmt, codec, mips=True, alpha=True):
         im.putalpha(255)
     if fmt == "PNG":
         buf = BytesIO()
-        im.save(buf, "PNG")
+        (im if alpha else im.convert("RGB")).save(buf, "PNG")
         return buf.getvalue()
     if fmt not in ("DDS", "BLP2"):
         raise ValueError(fmt)

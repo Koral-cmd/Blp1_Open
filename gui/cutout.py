@@ -58,3 +58,39 @@ class CutoutJob(QThread):
             self.mask = cutout(self.image)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
+
+
+def border_color(image):
+    """Estimate the UV background using only visible, original-resolution pixels."""
+    from collections import Counter
+    w,h=image.size
+    colors=Counter()
+    for box in ((0,0,w,1),(0,h-1,w,h),(0,0,1,h),(w-1,0,w,h)):
+        edge=image.crop(box)
+        colors.update(px[:3] for px in (edge.get_flattened_data() if hasattr(edge,"get_flattened_data") else edge.getdata()) if px[3])
+    return colors.most_common(1)[0][0] if colors else (0,0,0)
+
+
+def color_mask(image, color, tolerance=0, softness=0):
+    """Key every matching region, including gaps enclosed by UV islands."""
+    import numpy as np
+    result=Image.new("L",image.size)
+    key=np.array(color,dtype=np.int16)
+    # Work in strips to bound peak allocations on large atlases.
+    step=max(1,524288//image.width)
+    for y in range(0,image.height,step):
+        strip=np.asarray(image.crop((0,y,image.width,min(y+step,image.height))))
+        distance=np.abs(strip[:,:,:3]-key).max(axis=2)
+        alpha=strip[:,:,3]
+        if softness:
+            weight=np.clip(distance-tolerance,0,softness).astype(np.float32)/softness
+            out=np.rint(alpha*weight).astype("uint8")
+        else:
+            out=np.where(distance<=tolerance,0,alpha).astype("uint8")
+        result.paste(Image.fromarray(out),(0,y))
+    return result
+
+
+def excessive_removal(image,mask):
+    from PIL import ImageStat
+    return ImageStat.Stat(mask).sum[0] < ImageStat.Stat(image.getchannel("A")).sum[0]*0.20
