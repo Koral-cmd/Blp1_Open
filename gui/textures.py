@@ -169,3 +169,30 @@ def decode(data, level=0):
             count = 1
         im = Image.open(BytesIO(data)).convert("RGBA")
     return im, dict(format=fmt, width=w, height=h, mips=count, alpha=depth)
+
+
+def batch_convert(paths, folder, reader, fmt, codec, mips, alpha):
+    """Yield per-file results, reserving unique names even for duplicate stems."""
+    suffix = {"BLP2": ".blp", "DDS": ".dds", "PNG": ".png"}[fmt]
+    for path in paths:
+        try:
+            image, _ = reader(path)
+            data = encode(image, fmt, codec, mips, alpha)
+            index = 1
+            while True:
+                stem = path.stem if index == 1 else f"{path.stem}_{index}"
+                target = folder / (stem + suffix)
+                try:
+                    stream = target.open("xb")
+                    break
+                except FileExistsError:
+                    index += 1
+            try:
+                with stream:
+                    stream.write(data)
+            except OSError:
+                target.unlink(missing_ok=True)
+                raise
+            yield path, target, None
+        except Exception as exc:
+            yield path, None, str(exc)

@@ -88,3 +88,65 @@ class TextureTests(unittest.TestCase):
             window.mip.setCurrentIndex(2)
             self.assertEqual(window.im.size,(8,4))
         window.close()
+
+    def test_quick_actions(self):
+        from PySide6.QtWidgets import QToolButton
+        app = QApplication.instance() or QApplication([])
+        window = runpy.run_path(str(GUI/"blp_laboratory.pyw"))["Window"]()
+        buttons = [b for b in window.findChildren(QToolButton) if b.menu()]
+        self.assertEqual([b.text() for b in buttons],["Импорт","Экспорт"])
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"source.png"
+            out = Path(tmp)/"export.png"
+            Image.new("RGB",(8,8),"blue").save(src)
+            with patch.object(QFileDialog,"getOpenFileName",return_value=(str(src),"")):
+                buttons[0].click()
+            with patch.object(QFileDialog,"getSaveFileName",return_value=(str(out),"")):
+                buttons[1].click()
+            self.assertTrue(out.exists())
+            self.assertIn("Пакетная", buttons[1].menu().actions()[-1].text())
+        window.close()
+
+    def test_batch(self):
+        from textures import batch_convert
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root/"same.jpg", root/"bad.png", root/"same.bmp"]
+            for path in paths[::2]:
+                Image.new("RGB",(8,8),"orange").save(path)
+            paths[1].write_bytes(b"bad")
+            existing = root/"same.png"
+            existing.write_bytes(b"original")
+            def read(path):
+                with Image.open(path) as src:
+                    return src.convert("RGBA"), {}
+            results = list(batch_convert(paths,root,read,"PNG","DXT5",False,True))
+            self.assertEqual(existing.read_bytes(),b"original")
+            self.assertEqual(results[0][1].name,"same_2.png")
+            self.assertTrue(results[1][2])
+            self.assertEqual(results[2][1].name,"same_3.png")
+
+    def test_views(self):
+        app = QApplication.instance() or QApplication([])
+        gui = runpy.run_path(str(GUI/"blp_laboratory.pyw"))
+        w = gui["Window"]()
+        w.show()
+        app.processEvents()
+        w.im = Image.new("RGBA",(64,64),"orange")
+        w.format.setCurrentText("DDS")
+        w.compare.setChecked(True)
+        w.view.setCurrentIndex(1)
+        self.assertFalse(w.compare.isChecked())
+        first = w.preview.pixmap().toImage()
+        self.assertEqual(first.pixelColor(first.width()//2, first.height()//2).alpha(),255)
+        w.preview.angle += 1
+        w.render()
+        self.assertNotEqual(first,w.preview.pixmap().toImage())
+        w.view.setCurrentIndex(2)
+        sphere = w.preview.pixmap().toImage()
+        self.assertEqual(sphere.pixelColor(1,1).alpha(),0)
+        w.checker.setChecked(True)
+        self.assertEqual(w.preview.pixmap().toImage().pixelColor(1,1).alpha(),255)
+        w.view.setCurrentIndex(0)
+        self.assertTrue(w.compare.isEnabled())
+        w.close()

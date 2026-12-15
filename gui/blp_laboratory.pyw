@@ -1,5 +1,5 @@
 import sys,struct
-from textures import decode,encode
+from textures import decode,encode,batch_convert
 from pathlib import Path
 from io import BytesIO
 from PIL import Image
@@ -37,6 +37,138 @@ def decode_blp(p,mip=0):
  return im,{"format":"BLP1","width":w,"height":h,"mips":count,"alpha":ab}
 def qpix(im):
  im=im.convert("RGBA"); return QPixmap.fromImage(QImage(im.tobytes(),im.width,im.height,im.width*4,QImage.Format_RGBA8888).copy())
+from functools import lru_cache
+from math import sin, cos, pi, asin, atan2, sqrt
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QTransform, QBrush
+
+
+@lru_cache(maxsize=1)
+def sphere_map():
+    # Orthographic projection. Cache longitude, latitude and diffuse lighting.
+    rows = []
+    light = Image.new("L", (448,448))
+    pixels = light.load()
+    for j in range(448):
+        y = (223.5-j)/224
+        row = []
+        for i in range(448):
+            x = (i-223.5)/224
+            z2 = 1-x*x-y*y
+            if z2 <= 0:
+                continue
+            z = sqrt(z2)
+            pixels[i,j] = int(255*min(1, .53+.48*max(0, -.45*x+.55*y+.70*z)))
+            row.append(int(2048*(.5+atan2(x,z)/(2*pi))))
+        rows.append((int(1024*(.5-asin(y)/pi)), row))
+    return rows, light
+
+
+def sphere(image, angle):
+    from PIL import ImageChops
+    rows, light = sphere_map()
+    src = image.load()
+    out = Image.new("RGBA", (448,448))
+    shift = int(angle*2048/(2*pi))
+    data = []
+    empty = (0,0,0,0)
+    for v,row in rows:
+        pad = [empty]*((448-len(row))//2)
+        y = v*image.height//1024
+        data.extend(pad)
+        data.extend(src[((u+shift)%2048)*image.width//2048,y] for u in row)
+        data.extend(pad)
+    out.putdata(data)
+    shaded = ImageChops.multiply(out.convert("RGB"),light.convert("RGB"))
+    shaded.putalpha(out.getchannel("A"))
+    return qpix(shaded)
+
+
+def cube(image, angle):
+    result = QPixmap(640,640)
+    result.fill(Qt.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform)
+    painter.setRenderHint(QPainter.Antialiasing)
+    texture = qpix(image)
+    # Project the rotated object axes. Each visible face has its own UV basis.
+    tilt = .42
+    axes = [(cos(angle),-sin(angle)*sin(tilt),-sin(angle)*cos(tilt)),
+            (0,-cos(tilt),sin(tilt)),
+            (sin(angle),cos(angle)*sin(tilt),cos(angle)*cos(tilt))]
+    def vec(i):
+        x,y,_ = axes[i]
+        return QPointF(x*182,y*182)
+    for normal,u,v in [(0,2,1),(1,0,2),(2,0,1)]:
+        sign = 1 if axes[normal][2]>0 else -1
+        if abs(axes[normal][2]) < .001:
+            continue
+        right = vec(u)*(-sign if normal==0 else sign if normal==2 else 1)
+        down = vec(v)*(sign if normal==1 else -1)
+        origin = QPointF(320,320)+vec(normal)*sign-right-down
+        painter.setTransform(QTransform(right.x()*2,right.y()*2,down.x()*2,down.y()*2,origin.x(),origin.y()))
+        from PySide6.QtCore import QRectF
+        rect = QRectF(0,0,1,1)
+        painter.drawPixmap(rect,texture,QRectF(texture.rect()))
+        painter.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+        painter.fillRect(rect,QColor(0,5,20,[65,0,20][normal]))
+        painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+    painter.end()
+    return result
+
+
+class Preview(QLabel):
+    angle = .62
+    mode = 0
+    anchor = None
+
+    def mousePressEvent(self,event):
+        if self.mode and event.button()==Qt.LeftButton:
+            self.anchor = event.position().x()
+
+    def mouseMoveEvent(self,event):
+        if self.anchor is not None:
+            x = event.position().x()
+            self.angle += (x-self.anchor)*.012
+            self.anchor = x
+            self.window().render()
+
+    def mouseReleaseEvent(self,event):
+        self.anchor = None
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self.window(),"preview"):
+            self.window().render()
+
+    def show_texture(self,image,zoom,checker,split):
+        pix = (qpix(image) if not self.mode else
+               cube(image,self.angle) if self.mode==1 else sphere(image,self.angle))
+        size = self.size()-QSize(24,24)
+        if size.isEmpty():
+            return
+        target = pix.size().scaled(size*zoom,Qt.KeepAspectRatio)
+        canvas = QPixmap(size)
+        canvas.fill(Qt.transparent)
+        painter = QPainter(canvas)
+        if checker:
+            tile = QPixmap(32,32)
+            tile.fill(QColor("#263551"))
+            brush = QPainter(tile)
+            for i in (0,16):
+                brush.fillRect(i,i,16,16,QColor("#435270"))
+            brush.end()
+            painter.fillRect(canvas.rect(),QBrush(tile))
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        x,y = (size.width()-target.width())//2,(size.height()-target.height())//2
+        painter.drawPixmap(x,y,target.width(),target.height(),pix)
+        if split is not None:
+            painter.setPen(QColor("#adf6ff"))
+            cut = x+round(target.width()*split/100)
+            painter.drawLine(cut,y,cut,y+target.height())
+        painter.end()
+        self.setPixmap(canvas)
+
 class GlassBackdrop(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -71,13 +203,33 @@ class Window(QMainWindow):
   root=GlassBackdrop(); self.setCentralWidget(root); v=QVBoxLayout(root); v.setContentsMargins(18,16,18,14); v.setSpacing(12)
   head=QFrame(); head.setObjectName("glass"); h=QHBoxLayout(head); h.setContentsMargins(18,12,18,12)
   mark=QLabel("◈"); mark.setPixmap(self.windowIcon().pixmap(46,46)); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III  /  TEXTURE WORKSPACE"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS EDITION"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
-  bar=QFrame(); bar.setObjectName("glass"); row=QHBoxLayout(bar)
-  for text,fn,kind in [("＋ Открыть",self.open_file,"primary"),("▤ Папка",self.open_folder,"cyan"),("⇩ Экспорт PNG",self.export_png,"violet")]:
-   b=QPushButton(text); b.setProperty("kind",kind); b.clicked.connect(fn); row.addWidget(b)
-  row.addStretch(); v.addWidget(bar)
+  for name,action,options in [
+   ("Импорт",self.open_file,[("Файл…",self.open_file),("Папка…",self.open_folder)]),
+   ("Экспорт",self.convert,[("Текущая текстура…",self.convert),("Экспорт PNG…",self.export_png),("Пакетная конвертация…",self.batch)])]:
+   button=QToolButton()
+   button.setText(name)
+   button.setPopupMode(QToolButton.MenuButtonPopup)
+   menu=QMenu(button)
+   for label,callback in options:
+    menu.addAction(label,callback)
+   button.setMenu(menu)
+   button.clicked.connect(action)
+   button.setToolTip("Открыть файл" if name=="Импорт" else "Сохранить в выбранном формате")
+   h.addWidget(button)
+  self.checker=QCheckBox("Шахматный фон")
+  self.checker.toggled.connect(self.render)
+  self.view=QComboBox()
+  self.view.addItems(["2D • Текстура","3D • Куб","3D • Сфера"])
+  self.view.currentIndexChanged.connect(self.switch_view)
   split=QSplitter(Qt.Horizontal); split.setHandleWidth(12); v.addWidget(split,1)
   left=self.panel("БИБЛИОТЕКА ФАЙЛОВ"); ll=left.layout(); self.files=QListWidget(); self.files.setIconSize(QSize(48,48)); self.files.itemClicked.connect(lambda it:self.load(Path(it.data(Qt.UserRole)))); ll.addWidget(self.files); left.setMinimumWidth(210); left.setMaximumWidth(290); split.addWidget(left)
-  center=self.panel("ПРЕДПРОСМОТР ТЕКСТУРЫ"); cl=center.layout(); self.preview=QLabel("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored); cl.addWidget(self.preview,1)
+  center=self.panel("ПРЕДПРОСМОТР ТЕКСТУРЫ"); cl=center.layout(); self.preview=Preview("Перетащите BLP / DDS / PNG сюда"); self.preview.setObjectName("preview"); self.preview.setAlignment(Qt.AlignCenter); self.preview.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored); cl.addWidget(self.preview,1)
+  controls=QHBoxLayout()
+  controls.addWidget(cl.takeAt(0).widget())
+  controls.addStretch()
+  controls.addWidget(self.checker)
+  controls.addWidget(self.view)
+  cl.insertLayout(0,controls)
   compare=QHBoxLayout()
   self.compare=QCheckBox("Сравнить")
   self.divider=QSlider(Qt.Horizontal)
@@ -115,6 +267,47 @@ class Window(QMainWindow):
   for check in (self.keepalpha,self.mips):check.toggled.connect(self.invalidate)
   self.invalidate()
   self.status=QLabel("ГОТОВО  •  ПЕРЕТАЩИТЕ ТЕКСТУРУ В ОКНО"); self.status.setObjectName("status"); v.addWidget(self.status)
+ def switch_view(self,index):
+  self.preview.mode=index
+  self.preview.setCursor(Qt.OpenHandCursor if index else Qt.ArrowCursor)
+  self.preview.setToolTip("Вращение мышью по горизонтали" if index else "")
+  if index:self.compare.setChecked(False)
+  self.compare.setEnabled(not index and self.im is not None and self.format.currentText()!="PNG")
+  self.render()
+
+ def batch(self):
+  paths=[Path(self.files.item(i).data(Qt.UserRole)) for i in range(self.files.count())]
+  if not paths:
+   QMessageBox.information(self,"Пакетная конвертация","Добавьте файлы или папку в библиотеку.")
+   return
+  fmt=self.format.currentText()
+  folder=QFileDialog.getExistingDirectory(self,f"Исходники из библиотеки ({len(paths)}) → {fmt} • Папка назначения")
+  if not folder:return
+  progress=QProgressDialog("Подготовка…","Отменить",0,len(paths),self)
+  progress.setWindowModality(Qt.WindowModal)
+  progress.setMinimumDuration(0)
+  progress.setAutoReset(False)
+  errors=[]
+  saved=0
+  jobs=batch_convert(paths,Path(folder),self.read_image,fmt,self.codec.currentText(),self.mips.isChecked(),self.keepalpha.isChecked())
+  for i,path in enumerate(paths):
+   progress.setLabelText(f"{i+1} / {len(paths)}  •  {path.name}")
+   progress.setValue(i)
+   QApplication.processEvents()
+   if progress.wasCanceled():break
+   _,target,error=next(jobs)
+   if target:saved+=1
+   else:errors.append(f"{path.name} — {error}")
+  progress.close()
+  summary=f"Сохранено {saved} из {len(paths)}  •  Ошибок {len(errors)}"
+  self.status.setText(summary)
+  box=QMessageBox(self)
+  box.setWindowTitle("Пакетная конвертация")
+  box.setText(summary)
+  box.setInformativeText(folder)
+  if errors:box.setDetailedText("\n".join(errors))
+  box.exec()
+
  def open_file(self):
   f,_=QFileDialog.getOpenFileName(self,"Открыть","","Textures (*.blp *.dds *.png *.jpg *.jpeg *.tga *.bmp)")
   if f:self.add(Path(f))
@@ -211,7 +404,7 @@ class Window(QMainWindow):
   compressed=self.format.currentText()!="PNG"
   self.codec.setEnabled(compressed)
   self.mips.setEnabled(compressed)
-  self.compare.setEnabled(compressed and self.im is not None)
+  self.compare.setEnabled(not self.preview.mode and compressed and self.im is not None)
   if not compressed:self.compare.setChecked(False)
   self.render()
 
@@ -229,14 +422,7 @@ class Window(QMainWindow):
     QMessageBox.warning(self,"Сравнение",str(e))
     return
   if self.alpha_mode:im=im.getchannel("A").convert("RGBA")
-  pix=qpix(im).scaled((self.preview.size()-QSize(24,24))*self.zoom,Qt.KeepAspectRatio,Qt.SmoothTransformation)
-  if self.compare.isChecked() and not pix.isNull():
-   pen=QPainter(pix)
-   x=round(pix.width()*self.divider.value()/100)
-   pen.setPen(QColor("#adf6ff"))
-   pen.drawLine(x,0,x,pix.height())
-   pen.end()
-  self.preview.setPixmap(pix)
+  self.preview.show_texture(im,self.zoom,self.checker.isChecked(),self.divider.value() if self.compare.isChecked() else None)
 
  def validate(self):
   if not self.path:return
@@ -258,7 +444,6 @@ class Window(QMainWindow):
  def update_info(self):
   self.info.setText(f"<b>{self.path.name}</b><br><br>Формат: {self.meta['format']}<br>Размер: {self.im.width} × {self.im.height}<br>Alpha: {self.meta['alpha']} бит<br>Mipmap: {self.meta['mips']}<br>Файл: {self.path.stat().st_size/1024:.1f} KB")
   colors=len(self.im.convert("RGB").getcolors(maxcolors=1000000) or []); self.analysis.setText(f"РАЗМЕРЫ  {self.im.width} × {self.im.height}\n\nУНИКАЛЬНЫЕ ЦВЕТА  {colors:,}\n\nALPHA  {'ЕСТЬ' if self.meta['alpha'] else 'НЕТ'}")
- def resizeEvent(self,e):super().resizeEvent(e); self.render()
  def setzoom(self,f,reset=False):self.zoom=1 if reset else max(.1,min(8,self.zoom*f)); self.zoomlabel.setText(f"{int(self.zoom*100)}%"); self.render()
  def toggle_alpha(self):self.alpha_mode=not self.alpha_mode; self.render()
  def export_png(self):
@@ -282,6 +467,13 @@ QListWidget::item {padding:10px 6px}
 QListWidget::item:selected,QTabBar::tab:selected {background:rgba(88,209,255,52);color:#bcf7ff;border-radius:7px}
 QTabBar::tab {border:none;padding:8px;color:#e3edff}
 QTabBar::tab:!selected {background:transparent}
+QToolButton {background:rgba(127,221,255,42);border:1px solid rgba(187,231,255,110);
+ border-radius:9px;padding:9px 30px 9px 16px;font-weight:bold}
+QToolButton:hover {background:rgba(127,221,255,75)}
+QToolButton::menu-button {width:23px;border-left:1px solid rgba(187,231,255,90)}
+QMenu {background:#162544;border:1px solid #536a90;padding:5px}
+QMenu::item {padding:8px 18px}
+QMenu::item:selected {background:#305478}
 QPushButton,QComboBox,QSpinBox {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(220,244,255,55),stop:1 rgba(160,198,255,16));
  border:1px solid rgba(198,227,255,75);border-top-color:rgba(225,247,255,145);border-radius:9px;padding:8px 12px}
 QPushButton[kind="primary"] {background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #a9fbff,stop:0.5 #76dcff,stop:1 #b9baff);color:#0a2141;font-weight:bold}
