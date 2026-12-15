@@ -3,7 +3,7 @@ from pathlib import Path
 from io import BytesIO
 from PIL import Image
 from PySide6.QtCore import Qt,QSize
-from PySide6.QtGui import QImage,QPixmap,QIcon
+from PySide6.QtGui import QImage,QPixmap,QIcon,QPainter,QColor,QRadialGradient
 from PySide6.QtWidgets import *
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
@@ -36,6 +36,27 @@ def decode_blp(p,mip=0):
  return im,{"format":"BLP1","width":w,"height":h,"mips":count,"alpha":ab}
 def qpix(im):
  im=im.convert("RGBA"); return QPixmap.fromImage(QImage(im.tobytes(),im.width,im.height,im.width*4,QImage.Format_RGBA8888).copy())
+class GlassBackdrop(QWidget):
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), QColor("#08122a"))
+        # Diffuse light behind the panels stays fixed as the splitters move.
+        painter.scale(self.width(), self.height())
+        for x, y, radius, tint in (
+            (0.02, 0.30, 0.39, "#087e99"),
+            (0.39, -0.07, 0.32, "#32569a"),
+            (0.98, 0.06, 0.34, "#634598"),
+            (0.84, 0.89, 0.39, "#553c99"),
+            (0.28, 1.10, 0.32, "#106187"),
+        ):
+            glow = QRadialGradient(x, y, radius)
+            color = QColor(tint)
+            glow.setColorAt(0, color)
+            color.setAlpha(0)
+            glow.setColorAt(1, color)
+            painter.fillRect(0, 0, 1, 1, glow)
+        painter.end()
+
 class Window(QMainWindow):
  def __init__(self):
   super().__init__(); self.setWindowTitle("BLP Laboratory — Glass Edition"); self.resize(1500,940); self.setMinimumSize(1100,700); self.setAcceptDrops(True)
@@ -46,7 +67,7 @@ class Window(QMainWindow):
  def panel(self,name):
   f=QFrame(); f.setObjectName("panel"); l=QVBoxLayout(f); l.setContentsMargins(14,14,14,14); t=QLabel(name); t.setObjectName("section"); l.addWidget(t); return f
  def build(self):
-  root=QWidget(); self.setCentralWidget(root); v=QVBoxLayout(root); v.setContentsMargins(18,16,18,14); v.setSpacing(12)
+  root=GlassBackdrop(); self.setCentralWidget(root); v=QVBoxLayout(root); v.setContentsMargins(18,16,18,14); v.setSpacing(12)
   head=QFrame(); head.setObjectName("glass"); h=QHBoxLayout(head); h.setContentsMargins(18,12,18,12)
   mark=QLabel("◈"); mark.setPixmap(self.windowIcon().pixmap(46,46)); h.addWidget(mark); brand=QLabel("BLP LABORATORY"); brand.setObjectName("brand"); h.addWidget(brand); sub=QLabel("WARCRAFT III  /  TEXTURE WORKSPACE"); sub.setObjectName("muted"); h.addWidget(sub); h.addStretch(); badge=QLabel("GLASS EDITION"); badge.setObjectName("badge"); h.addWidget(badge); v.addWidget(head)
   bar=QFrame(); bar.setObjectName("glass"); row=QHBoxLayout(bar)
@@ -140,25 +161,32 @@ class Window(QMainWindow):
    except Exception as e:QMessageBox.warning(self,"Mipmap",str(e))
 STYLE="""
 QWidget {color:#ebf4ff; background:transparent; font-size:13px}
-QMainWindow {background:qlineargradient(x1:0,y1:0,x2:1,y2:0.65,stop:0 #105570,stop:0.34 #101e39,stop:0.65 #141b38,stop:1 #462f70)}
 QFrame#glass,QFrame#panel {
- background:qlineargradient(x1:0,y1:0,x2:0.45,y2:1,stop:0 rgba(198,235,255,36),stop:1 rgba(12,21,49,115));
- border:1px solid rgba(198,228,255,52);border-top-color:rgba(224,248,255,105);border-radius:16px}
+ background:qlineargradient(x1:0,y1:0,x2:0.65,y2:1,
+   stop:0 rgba(230,250,255,76),stop:0.17 rgba(185,221,255,34),
+   stop:0.46 rgba(120,158,221,17),stop:0.86 rgba(14,24,55,62),stop:1 rgba(180,198,255,30));
+ border:1px solid rgba(195,222,255,75);border-top-color:rgba(232,250,255,172);
+ border-left-color:rgba(218,245,255,112);border-radius:19px}
 #brand {font-size:21px;font-weight:700;letter-spacing:1px}
-#muted,#status {color:#b9daef;font-size:11px;letter-spacing:1px;padding:4px 10px}
+#muted,#status {color:#d1eafa;font-size:11px;letter-spacing:1px;padding:4px 10px}
 #badge {background:rgba(163,137,255,36);color:#e4dcff;border:1px solid #8277bb;border-radius:13px;padding:6px 14px;font-size:11px}
-#section {color:#abeaff;font-weight:700;letter-spacing:1px;font-size:12px;padding:5px 0 10px}
-#preview,QListWidget,QTabWidget::pane {background:rgba(3,10,30,125);border:1px solid rgba(163,209,255,40);border-radius:11px}
+#section {color:#e0faff;font-weight:700;letter-spacing:1px;font-size:12px;padding:5px 0 10px}
+#preview,QListWidget,QTabWidget::pane {background:rgba(4,12,35,117);border:1px solid rgba(185,221,255,60);border-radius:11px}
 QListWidget::item {padding:10px 6px}
 QListWidget::item:selected,QTabBar::tab:selected {background:rgba(88,209,255,52);color:#bcf7ff;border-radius:7px}
-QTabBar::tab {border:none;background:transparent;padding:8px;color:#c5d5ef}
-QPushButton,QComboBox,QSpinBox {background:rgba(190,216,255,24);border:1px solid rgba(198,227,255,55);border-radius:9px;padding:8px 12px}
-QPushButton[kind="primary"] {background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #75e8ff,stop:1 #90b8ff);color:#0a2141;font-weight:bold}
+QTabBar::tab {border:none;padding:8px;color:#e3edff}
+QTabBar::tab:!selected {background:transparent}
+QPushButton,QComboBox,QSpinBox {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(220,244,255,55),stop:1 rgba(160,198,255,16));
+ border:1px solid rgba(198,227,255,75);border-top-color:rgba(225,247,255,145);border-radius:9px;padding:8px 12px}
+QPushButton[kind="primary"] {background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #a9fbff,stop:0.5 #76dcff,stop:1 #b9baff);color:#0a2141;font-weight:bold}
 QPushButton[kind="violet"] {background:rgba(172,134,255,70)}
 QPushButton:hover,QComboBox:hover,QSpinBox:hover {border-color:#84eaff}
 QPushButton:pressed {background:#5277ac;color:white}
 QComboBox QAbstractItemView,QMessageBox,QDialog,QToolTip {background:#192a49;color:white}
-QSplitter::handle {width:12px}
+QSplitter::handle {width:12px;background:transparent}
+#preview {background:rgba(4,10,30,175)}
+QListWidget::item:hover {background:rgba(170,233,255,24)}
+QPushButton:focus {border-color:#b9f4ff}
 QCheckBox {spacing:8px;padding:3px}
 """
 def main():
