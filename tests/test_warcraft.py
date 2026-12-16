@@ -46,6 +46,37 @@ class Warcraft126(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_blp(bytes(data[:-1]))
 
+    def test_jpeg_dispatch_and_channels(self):
+        for mode,channels,expected in [
+            ("CMYK",(235,215,195,127),(60,40,20,128)),
+            ("RGB",(90,90,90),(90,90,90,255))]:
+            stream=BytesIO()
+            Image.new(mode,(4,2),channels).save(stream,"JPEG",quality=100)
+            jpeg=stream.getvalue()
+            for compression,flag in [(0,0),(0,7),(2,0xffffffff)]:
+                data=bytearray(160)
+                struct.pack_into("<4s6I",data,0,b"BLP1",compression,flag,4,2,4,0)
+                struct.pack_into("<I",data,28,183)
+                struct.pack_into("<I",data,92,len(jpeg)-16)
+                struct.pack_into("<I",data,156,16)
+                data+=jpeg[:16]+bytes(7)+jpeg[16:]
+                image,meta=decode_blp(bytes(data))
+                self.assertEqual(image.getpixel((0,0)),expected)
+                self.assertEqual(meta["raw_alpha"],flag)
+                self.assertEqual(meta["alpha"],8 if mode=="CMYK" else 0)
+
+    def test_native_mip_limits(self):
+        data=bytearray(palette(2,2,0,[b""]))
+        for offset,value in [(12,0),(16,0xffffffff),(28,0xfffffff0),(92,0xffffffff),(28,1179)]:
+            bad=data.copy()
+            struct.pack_into("<I",bad,offset,value)
+            with self.assertRaises(ValueError):decode_blp(bytes(bad))
+        struct.pack_into("<I",data,4,0)
+        struct.pack_into("<I",data,156,1021)
+        with self.assertRaisesRegex(ValueError,"пересекает"):decode_blp(bytes(data))
+        for n in (0,4,155,159):
+            with self.assertRaises(ValueError):decode_blp(bytes(data[:n]))
+
     def test_native_alpha(self):
         for depth,mask,expected in [
             (0,b"",[255]*3),(1,b"\x05",[255,0,255]),
