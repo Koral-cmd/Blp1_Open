@@ -8,7 +8,7 @@ typedef unsigned char byte;
 typedef unsigned int uint;
 _Static_assert(sizeof(uint)==4, "Requires 32-bit unsigned int");
 
-/* Game.dll palette expansion tables at 0x6FAA2638 and 0x6FAA2648. */
+/* Warcraft III palette expansion tables at 0x6FAA2638 and 0x6FAA2648. */
 static const byte DAT_6faa2638[] = {0,17,34,51,68,85,102,119,136,153,170,187,204,221,238,255};
 static const byte DAT_6faa2648[] = {0,255};
 #include "game126.inc"

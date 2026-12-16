@@ -1,4 +1,4 @@
-"""Build the portable Game.dll subset with a host C11 compiler."""
+"""Build the portable Warcraft III subset with a host C11 compiler."""
 import os
 from pathlib import Path
 import subprocess
