@@ -4,7 +4,7 @@ from cutout import CutoutJob, border_color, color_mask, excessive_removal
 from appearance import THEMES,GlassBackdrop,enable_acrylic,supports_acrylic,fade_in
 from PySide6 import QtSvg  # Include Qt SVG support in the frozen application.
 from mpq import Archive,display,import_copy,PSEUDO
-from PySide6.QtCore import QTimer,QSignalBlocker,QSettings
+from PySide6.QtCore import QTimer,QSignalBlocker,QSettings,QThread,Signal,QEventLoop
 from PySide6.QtGui import QShortcut,QKeySequence
 from textures import decode,encode,batch_convert
 from pathlib import Path
@@ -314,6 +314,23 @@ class GamePreview(QDialog):
         self.preview.show_texture(im,1,True,None,smooth=self.sampling.currentIndex()!=2)
 
 
+class ListSearch(QThread):
+    step=Signal(int)
+
+    def __init__(self,archive,extra,deep):
+        super().__init__()
+        self.archive,self.extra,self.deep=archive,extra,deep
+        self.error=None
+
+    def advance(self,index):
+        if self.isInterruptionRequested():raise InterruptedError()
+        self.step.emit(index)
+
+    def run(self):
+        try:self.result=self.archive.discover(self.extra,self.deep,self.advance)
+        except Exception as exc:self.error=exc
+
+
 class MapWindow(QDialog):
     def __init__(self,parent,path):
         super().__init__(parent)
@@ -332,13 +349,17 @@ class MapWindow(QDialog):
         layout.addWidget(title)
         row=QHBoxLayout()
         for text,action in [
-            ("Поиск listfile",self.scan),("Подключить список…",self.external),
+            ("Поиск listfile",lambda:self.scan(True)),("Подключить список…",self.external),
             ("Сохранить listfile…",self.save_list),("Экспорт",self.export),
             ("Импорт",self.replace),("Проверка 1.26a",self.game_preview)]:
             button=QPushButton(text)
             button.clicked.connect(action)
             row.addWidget(button)
         layout.addLayout(row)
+        self.report=QLabel()
+        self.report.setWordWrap(True)
+        self.report.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(self.report)
         self.query=QLineEdit()
         self.query.setPlaceholderText("Поиск по пути или имени текстуры")
         self.query.textChanged.connect(self.filter)
@@ -365,19 +386,50 @@ class MapWindow(QDialog):
         self.extra=None
         self.names=[]
         self.entries=[]
+        self.busy=False
         self.scan()
 
     def render(self):
-        if hasattr(self,"items"):
+        if hasattr(self,"items") and not getattr(self,"busy",True):
             self.preview(self.items.currentRow())
 
-    def scan(self):
-        try:
-            self.names,textures=self.archive.discover(self.extra)
-        except Exception as exc:
-            QMessageBox.warning(self,"Listfile",str(exc))
-            return
+    def scan(self,deep=False):
+        if self.busy:return
         self.timer.stop()
+        self.busy=True
+        progress=QProgressDialog("Проверка встроенного и личного словарей…","Отмена",0,13,self)
+        progress.setWindowTitle("Поиск имён в карте")
+        progress.setWindowModality(Qt.ApplicationModal)
+        progress.setMinimumWidth(420)
+        progress.setMinimumDuration(350)
+        progress.setValue(0)
+        job=ListSearch(self.archive,self.extra,deep)
+        loop=QEventLoop()
+        def step(i):
+            progress.setValue(i)
+            if i==12:progress.setLabelText("Проверка ссылок в скриптах и моделях…")
+            elif i:progress.setLabelText(f"Поиск по папкам карты  •  {i} / 11")
+        job.step.connect(step,Qt.QueuedConnection)
+        progress.canceled.connect(job.requestInterruption)
+        job.finished.connect(loop.quit,Qt.QueuedConnection)
+        job.start()
+        loop.exec()
+        job.wait()
+        progress.close()
+        progress.deleteLater()
+        self.busy=False
+        if job.error is not None:
+            self.report.setText("Поиск отменён" if isinstance(job.error,InterruptedError) else str(job.error))
+            if self.entries:self.timer.start(15)
+            return
+        old={n.lower() for n in self.names}
+        self.names,textures=job.result
+        arc=self.archive
+        count=len({n.lower() for n in self.names}-old) if old else arc.recovered
+        label="Расширенный поиск" if deep else "Поиск при открытии"
+        self.report.setText(f"{label}   •   Проверено путей {arc.checked:,}   •   Восстановлено {count}   •   В личный словарь +{arc.learned}   •   Без имени {arc.unknown}".replace(","," "))
+        if arc.warning:self.report.setText(self.report.text()+"  •  Ошибка словаря "+arc.warning)
+        self.report.setToolTip("При открытии проверяются прямые пути. Поиск listfile также проверяет 11 папок и числовые имена.")
         self.items.clear()
         self.canvas.setText("Нет встроенных текстур")
         self.entries=sorted(textures,key=bytes.lower)
@@ -409,7 +461,7 @@ class MapWindow(QDialog):
         f,_=QFileDialog.getOpenFileName(self,"Подключить listfile","","Списки (*.txt *.lst *.listfile);;Все файлы (*)")
         if f:
             self.extra=Path(f)
-            self.scan()
+            self.scan(True)
 
     def save_list(self):
         f,_=QFileDialog.getSaveFileName(self,"Сохранить listfile",str(self.path.with_suffix(".listfile.txt")),"TXT (*.txt)")
@@ -450,7 +502,7 @@ class MapWindow(QDialog):
             self.items.item(i).setToolTip(str(exc))
 
     def preview(self,i):
-        if i<0:return
+        if i<0 or self.busy:return
         try:self.canvas.show_texture(self.image(i),1,True,None)
         except Exception as exc:self.canvas.setText("Предпросмотр недоступен\n"+str(exc))
 

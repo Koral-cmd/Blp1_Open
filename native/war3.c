@@ -127,3 +127,37 @@ API int wc_mip(const byte *data, size_t n, uint level, uint *info,
     memcpy((byte *)out+shared,data+pos,size);
     return 0;
 }
+
+/* Batch queries use StormLib's own MPQ lookup (Windows x64 / Linux x64).
+   Only confirmed paths cross the Python boundary. */
+typedef unsigned char (*HasFile)(void *, const char *);
+typedef void (*Match)(const char *);
+API uint wc_search_names(void *archive, HasFile has, const char *data, size_t size,
+                         const char *prefix, Match match) {
+    char path[260];
+    size_t base=strlen(prefix);
+    if (base>=sizeof(path)) return 0;
+    memcpy(path,prefix,base);
+    uint checked=0;
+    while (size) {
+        const char *end=memchr(data,'\n',size);
+        size_t len=end ? (size_t)(end-data) : size;
+        size_t used=len+(end!=NULL);
+        if (len && data[len-1]=='\r') --len;
+        if (len && len<sizeof(path)-base) {
+            size_t i=0;
+            for (;i<len;i++) {
+                if ((byte)data[i]<32) break;
+                path[base+i]=data[i]=='/'?'\\':data[i];
+            }
+            if (i==len) {
+                path[base+len]=0;
+                ++checked;
+                if (has(archive,path)) match(path);
+            }
+        }
+        data+=used;
+        size-=used;
+    }
+    return checked;
+}

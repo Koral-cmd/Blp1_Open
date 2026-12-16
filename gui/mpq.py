@@ -1,7 +1,8 @@
 """MPQ access via StormLib. Archive names stay as raw bytes for round trips."""
 import ctypes as c
+import sqlite3
+import listfiles as lf
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -14,7 +15,10 @@ SOURCES = (b'.imp', b'.j', b'.lua', b'.wts', b'.w3u', b'.w3t', b'.w3a', b'.w3b',
 KNOWN = [b'war3map'+s for s in SOURCES + (b'.w3e', b'.doo', b'.wpm', b'.shd', b'.wtg', b'.wct', b'.mmp', b'.w3r', b'.w3c')] + [
     b'war3mapUnits.doo', b'war3mapMap.blp', b'war3mapPreview.tga', b'war3mapMap.tga',
     b'Scripts\\war3map.j', b'Scripts\\war3map.lua', b'(listfile)', b'(attributes)', b'(signature)']
-PSEUDO = re.compile(rb'File[0-9]{8}\..+', re.I)
+PSEUDO = lf.PSEUDO
+SOURCES += (b'.ini',b'.toc',b'.jx',b'.wct',b'.wtg',b'.w3s')
+KNOWN += [b'war3mapMisc.txt',b'war3mapSkin.txt',b'war3mapExtra.txt',b'war3mapPath.tga',
+          b'war3map.bin',b'war3map.jx',b'war3map.w3s',b'conf.wct',b'luahelper.tga',b'Tiara.blp']
 HANDLE, DWORD = c.c_void_p, c.c_uint32
 PATH = c.c_wchar_p if os.name == 'nt' else c.c_char_p
 
@@ -117,45 +121,48 @@ class Archive:
                 self.lib.SFileFindClose(find)
         return names
 
-    def discover(self, extra=None):
-        candidates = set(KNOWN)
-        if extra:
-            if extra.stat().st_size > 32*1024*1024:
-                raise ValueError("Список больше 32 МБ")
-            candidates.update(extra.read_bytes().removeprefix(b'\xef\xbb\xbf').splitlines())
-        found = {n.lower():n for n in self.names() if not PSEUDO.fullmatch(n)}
-        scanned = set()
+    def discover(self, extra=None, deep=False, progress=None):
+        self.warning=''
+        initial=self.names()
+        found={n.lower():n for n in initial if lf.clean(n)}
+        previous=set(found)
+        hits,base=lf.search(self,extra,deep,progress)
+        for key,name in hits.items():found.setdefault(key,name)
+        def confirm(name):
+            name=lf.clean(name)
+            if name and name.lower() not in found and self.lib.SFileHasFile(self.handle,name):
+                found[name.lower()]=name
+        for n in KNOWN:confirm(n)
+        scanned=set()
+        budget=128*1024*1024
         for _ in range(5):
-            for name in candidates:
-                name = name.strip().replace(b'/',b'\\')
-                if 0 < len(name) < 260 and b'\0' not in name and self.lib.SFileHasFile(self.handle,name):
-                    found.setdefault(name.lower(),name)
-            candidates.clear()
-            for n in list(found.values()):
-                if n in scanned or not n.lower().endswith(SOURCES):
-                    continue
+            if progress:progress(len(lf.PREFIXES))
+            sources=[n for n in found.values() if n not in scanned and n.lower().endswith(SOURCES)]
+            if not sources or not budget:break
+            for n in sources:
                 scanned.add(n)
-                try:
-                    data = self.read(n,16*1024*1024)
-                except (ValueError,OSError):
-                    continue
-                # Imported paths, quoted script strings and zero-terminated MDX fields.
-                for field in re.split(rb'[\x00-\x1f"=,]', data):
-                    field = field.strip().replace(b'\\\\',b'\\')
-                    if 0 < len(field) < 260 and b'.' in field:
-                        candidates.add(field)
-                        candidates.add(b'war3mapImported\\'+field)
-            if not candidates:
-                break
+                try:data=self.read(n,min(budget,16*1024*1024))
+                except (ValueError,OSError):continue
+                budget-=len(data)
+                seen=set()
+                for field in lf.references(data):
+                    field=lf.clean(field)
+                    if not field or field in seen:continue
+                    seen.add(field)
+                    if len(seen)>50000:break
+                    for prefix in lf.PREFIXES if deep else lf.PREFIXES[:2]:
+                        confirm(prefix+field)
+                    if field.lower().endswith(b'.mdl'):confirm(field[:-4]+b'.mdx')
         if found:
             with tempfile.TemporaryDirectory() as tmp:
                 listing = Path(tmp)/'names.txt'
                 listing.write_bytes(b'\r\n'.join(found.values())+b'\r\n')
-                self.lib.SFileAddListFile(self.handle,native(listing))
+                if self.lib.SFileAddListFile(self.handle,native(listing)):
+                    raise OSError("StormLib не смогла подключить найденные имена")
         entries = self.names()
         textures = {}
         for n in entries:
-            if not PSEUDO.fullmatch(n):
+            if lf.clean(n):
                 found.setdefault(n.lower(),n)
             if n.lower().endswith(EXT):
                 textures[n] = b'.'+n.lower().split(b'.')[-1]
@@ -169,6 +176,14 @@ class Archive:
         for n in found.values():
             if n.lower().endswith(EXT):
                 textures[n] = b'.'+n.lower().split(b'.')[-1]
+        self.unknown=sum(bool(PSEUDO.fullmatch(n)) for n in entries)
+        self.recovered=len(found.keys()-previous)
+        new=[name for key,name in found.items() if key not in base and
+             not key.startswith(b'(') and self.lib.SFileHasFile(self.handle,name)]
+        self.learned=0
+        if new:
+            try:self.learned=lf.history(new)
+            except (OSError,sqlite3.Error) as exc:self.warning=str(exc)
         return sorted(found.values(),key=bytes.lower), textures
 
     def add(self, source, name):
