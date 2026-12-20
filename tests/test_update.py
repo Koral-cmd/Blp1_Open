@@ -49,7 +49,8 @@ class Updates(unittest.TestCase):
             shutil.copyfile(Path(os.environ["SystemRoot"])/"System32/whoami.exe",staged)
             digest=hashlib.sha256(staged.read_bytes()).hexdigest()
             proc=win.launch_swap(target,staged,digest,-1)
-            self.assertEqual(proc.wait(timeout=45),0)
+            log=proc.communicate(timeout=45)[0]
+            self.assertEqual(proc.returncode,0,log)
             self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(),digest)
             self.assertEqual(next(root.glob("*.bak")).read_bytes(),b"old")
             self.assertFalse(staged.parent.exists())

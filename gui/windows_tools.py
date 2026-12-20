@@ -100,7 +100,11 @@ try {
             continue
         }
         try {
-            if ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -ne $env:BLP_SHA) {
+            $stream=[IO.File]::OpenRead($src)
+            $sha=[Security.Cryptography.SHA256]::Create()
+            try { $hash=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+            finally { $stream.Dispose(); $sha.Dispose() }
+            if ($hash -ne $env:BLP_SHA) {
                 throw 'SHA-256 mismatch'
             }
             [IO.File]::Replace($src,$dst,$bak)
@@ -111,16 +115,20 @@ try {
     }
     if (![IO.File]::Exists($bak)) { throw 'EXE is still in use' }
     try {
-        $p=[Diagnostics.Process]::Start($dst)
+        $start=[Diagnostics.ProcessStartInfo]::new()
+        $start.FileName=$dst
+        $start.UseShellExecute=$false
+        $p=[Diagnostics.Process]::Start($start)
         if (!$p) { throw 'Launch failed' }
         if ($env:BLP_PID -eq '-1') { $p.WaitForExit() }
     } catch {
         [IO.File]::Replace($bak,$dst,$null)
         throw
     }
-    [IO.Directory]::Delete([IO.Path]::GetDirectoryName($src))
+    try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($src)) } catch {}
 } catch {
-    [Console]::Error.WriteLine($_)
+    [Console]::Error.WriteLine($_.Exception.ToString())
+    [Console]::Error.WriteLine($_.ScriptStackTrace)
     if ($env:BLP_PID -ne '-1') {
         Add-Type -AssemblyName System.Windows.Forms
         [Windows.Forms.MessageBox]::Show($_.Exception.Message,'BLP Laboratory')
@@ -135,4 +143,5 @@ def launch_swap(target,staged,digest,pid):
     env=dict(os.environ,BLP_TARGET=str(target),BLP_STAGED=str(staged),
              BLP_SHA=digest,BLP_PID=str(pid),PYINSTALLER_RESET_ENVIRONMENT="1")
     return subprocess.Popen([str(shell),"-NoProfile","-NonInteractive","-Command",SWAP],
-                            env=env,cwd=target.parent,creationflags=subprocess.CREATE_NO_WINDOW)
+                            env=env,cwd=target.parent,creationflags=subprocess.CREATE_NO_WINDOW,
+                            **({"stdout":subprocess.PIPE,"stderr":subprocess.STDOUT} if pid==-1 else {}))
