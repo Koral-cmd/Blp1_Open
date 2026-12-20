@@ -1,4 +1,5 @@
-import sys,re
+import sys,re,os,shutil
+import windows_tools as win
 from warcraft import decode_blp,inspect_texture
 from cutout import CutoutJob, border_color, color_mask, excessive_removal
 from appearance import THEMES,GlassBackdrop,enable_acrylic,supports_acrylic,fade_in
@@ -6,7 +7,7 @@ from PySide6 import QtSvg  # Include Qt SVG support in the frozen application.
 from mpq import Archive,display,import_copy,PSEUDO
 from PySide6.QtCore import QTimer,QSignalBlocker,QSettings,QThread,Signal,QEventLoop
 from PySide6.QtGui import QShortcut,QKeySequence
-from textures import decode,encode,batch_convert
+from textures import decode,encode,batch_convert,resize_output
 from pathlib import Path
 from io import BytesIO
 from PIL import Image
@@ -314,6 +315,18 @@ class GamePreview(QDialog):
         self.preview.show_texture(im,1,True,None,smooth=self.sampling.currentIndex()!=2)
 
 
+class UpdateJob(QThread):
+    def __init__(self,parent):
+        super().__init__(parent)
+        self.release=self.staged=self.error=None
+
+    def run(self):
+        try:
+            self.release=win.latest()
+            if self.release:self.staged=win.stage(Path(sys.executable).parent,self.release)
+        except Exception as exc:self.error=str(exc)
+
+
 class ListSearch(QThread):
     step=Signal(int)
 
@@ -329,6 +342,17 @@ class ListSearch(QThread):
     def run(self):
         try:self.result=self.archive.discover(self.extra,self.deep,self.advance)
         except Exception as exc:self.error=exc
+
+
+def zoom_controls(layout,scale,label):
+    layout.addWidget(QLabel("Масштаб"))
+    for text,factor in [("−",.8),("100%",0),("+",1.25)]:
+        button=QPushButton(text)
+        button.setMinimumWidth(42)
+        button.setToolTip({"−":"Уменьшить просмотр","+":"Увеличить просмотр","100%":"Вписать в окно"}[text])
+        button.clicked.connect(lambda checked=False,f=factor:scale(f))
+        layout.addWidget(button)
+    layout.addWidget(label)
 
 
 class MapWindow(QDialog):
@@ -378,6 +402,12 @@ class MapWindow(QDialog):
         split.addWidget(self.canvas)
         split.setSizes([380,620])
         layout.addWidget(split,1)
+        self.map_zoom=1
+        self.map_percent=QLabel("100%")
+        controls=QHBoxLayout()
+        zoom_controls(controls,self.scale_map,self.map_percent)
+        controls.addStretch()
+        layout.addLayout(controls)
         self.note=QLabel()
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
@@ -501,9 +531,14 @@ class MapWindow(QDialog):
         except Exception as exc:
             self.items.item(i).setToolTip(str(exc))
 
+    def scale_map(self,factor):
+        self.map_zoom=max(.1,min(8,self.map_zoom*factor)) if factor else 1
+        self.map_percent.setText(f"{round(100*self.map_zoom)}%")
+        self.preview(self.items.currentRow())
+
     def preview(self,i):
         if i<0 or self.busy:return
-        try:self.canvas.show_texture(self.image(i),1,True,None)
+        try:self.canvas.show_texture(self.image(i),self.map_zoom,True,None)
         except Exception as exc:self.canvas.setText("Предпросмотр недоступен\n"+str(exc))
 
     def export(self):
@@ -678,19 +713,27 @@ class Window(QMainWindow):
   compare.setContentsMargins(0,0,0,0)
   self.comparison.setLayout(compare)
   cl.addWidget(self.comparison)
-  tools=QHBoxLayout(); self.zoomlabel=QLabel("100%"); tools.addWidget(self.zoomlabel)
-  for text,fn in [("−",lambda:self.setzoom(.8)),("100%",lambda:self.setzoom(1,True)),("+",lambda:self.setzoom(1.25))]:
-   b=QPushButton(text); b.clicked.connect(fn); tools.addWidget(b)
+  tools=QHBoxLayout()
+  self.zoomlabel=QLabel("100%")
+  zoom_controls(tools,lambda f:self.setzoom(f,not f),self.zoomlabel)
+  tools.addStretch()
+  cl.addLayout(tools)
+  tools=QHBoxLayout()
   tools.addWidget(QLabel("MIPMAP")); self.mip=QComboBox(); self.mip.addItem("0"); self.mip.currentIndexChanged.connect(self.change_mip); tools.addWidget(self.mip); tools.addStretch()
   a=QPushButton(glyph("alpha"),"Показать Alpha"); a.clicked.connect(self.toggle_alpha); tools.addWidget(a); cl.addLayout(tools); split.addWidget(center)
-  right=self.panel("ИНСПЕКТОР"); rl=right.layout(); self.tabs=QTabWidget(); rl.addWidget(self.tabs)
+  right=self.panel("ИНСПЕКТОР"); rl=right.layout(); self.tabs=QTabWidget(); rl.addWidget(self.tabs,1)
   info=QWidget(); il=QVBoxLayout(info); self.info=QLabel("Откройте текстуру"); self.info.setWordWrap(True); il.addWidget(self.info); check=QPushButton("Проверить целостность"); check.clicked.connect(self.validate); il.addWidget(check)
   game=QPushButton("Warcraft III 1.26a")
   game.setProperty("kind","primary")
   game.clicked.connect(self.game_preview)
   il.addWidget(game)
   il.addStretch()
-  self.tabs.addTab(info,"Свойства")
+  details=QScrollArea()
+  details.setFrameShape(QFrame.NoFrame)
+  details.setWidgetResizable(True)
+  details.setWidget(info)
+  self.tabs.addTab(details,"Свойства")
+  self.tabs.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Ignored)
   self.job=self.before_ai=None
   at=QWidget()
   al=QVBoxLayout(at)
@@ -726,10 +769,25 @@ class Window(QMainWindow):
   scroll.setWidget(at)
   self.tabs.addTab(scroll,"Alpha")
   an=QWidget(); anl=QVBoxLayout(an); self.analysis=QLabel("Цветовой анализ появится после открытия"); self.analysis.setWordWrap(True); anl.addWidget(self.analysis); anl.addStretch(); self.tabs.addTab(an,"Анализ")
-  conv=QFrame(); conv.setObjectName("glass"); cv=QVBoxLayout(conv); cv.addWidget(QLabel("КОНВЕРТАЦИЯ")); self.format=QComboBox(); self.format.addItems(["PNG","BLP2","DDS"]); cv.addWidget(QLabel("Формат вывода")); cv.addWidget(self.format); self.codec=QComboBox()
+  conv=QFrame(); conv.setObjectName("glass"); conv.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Fixed); cv=QVBoxLayout(conv); cv.setSpacing(4); cv.addWidget(QLabel("КОНВЕРТАЦИЯ")); self.format=QComboBox(); self.format.addItems(["PNG","BLP1","BLP2","DDS"]); cv.addWidget(QLabel("Формат вывода")); cv.addWidget(self.format); self.codec=QComboBox()
   self.codec.addItems(["DXT5","DXT3","DXT1"])
   self.codec.setToolTip("DXT5 • 8 бит Alpha / DXT3 • 4 бита / DXT1 • 1 бит")
   cv.addWidget(self.codec)
+  self.blp_codec=QComboBox()
+  self.blp_codec.addItems(["Палитра","JPEG"])
+  self.blp_codec.setToolTip("Палитра • до 256 цветов, точная Alpha. JPEG • качество 95, с потерями.")
+  self.blp_codec.currentIndexChanged.connect(self.invalidate)
+  cv.addWidget(self.blp_codec)
+  self.steps=0
+  self.output_size=QLabel()
+  cv.addWidget(self.output_size)
+  sizes=QHBoxLayout()
+  for text,step in [("÷2",-1),("Исходный",0),("×2",1)]:
+   btn=QPushButton(text)
+   btn.setToolTip("Изменить размеры сохраняемой текстуры")
+   btn.clicked.connect(lambda checked=False,d=step:self.scale_output(d))
+   sizes.addWidget(btn)
+  cv.addLayout(sizes)
   self.mips=QCheckBox("Создавать mipmap"); self.mips.setChecked(True); cv.addWidget(self.mips); self.keepalpha=QCheckBox("Сохранять Alpha"); self.keepalpha.setChecked(True); cv.addWidget(self.keepalpha); go=QPushButton("КОНВЕРТИРОВАТЬ"); go.setProperty("kind","primary"); go.clicked.connect(self.convert); cv.addWidget(go); rl.addWidget(conv); split.addWidget(right); right.setMinimumWidth(265); right.setMaximumWidth(500); split.setSizes([230,930,310])
   for box in (self.format,self.codec):box.currentIndexChanged.connect(self.invalidate)
   for check in (self.keepalpha,self.mips):check.toggled.connect(self.invalidate)
@@ -737,6 +795,11 @@ class Window(QMainWindow):
   self.status=QLabel("ГОТОВО  •  ПЕРЕТАЩИТЕ ТЕКСТУРУ В ОКНО"); self.status.setObjectName("status"); footer=QHBoxLayout()
   self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
   footer.addWidget(self.status,1)
+  self.update_job=None
+  self.update_btn=QPushButton("Обновить")
+  self.update_btn.setToolTip("BLP Laboratory "+win.VERSION+" • Проверить GitHub Releases")
+  self.update_btn.clicked.connect(self.check_update)
+  footer.addWidget(self.update_btn)
   self.theme=QComboBox()
   self.theme.setAccessibleName("Тема оформления")
   self.theme.setToolTip("Тема оформления")
@@ -884,6 +947,11 @@ class Window(QMainWindow):
   hint=QLabel(self.path.name+"    •    Esc / F11 — вернуться")
   hint.setAlignment(Qt.AlignCenter)
   box.addWidget(hint)
+  controls=QHBoxLayout()
+  controls.addStretch()
+  zoom_controls(controls,scale,QLabel())
+  controls.addStretch()
+  box.addLayout(controls)
   QShortcut(QKeySequence("F11"),dialog,activated=dialog.accept)
   dialog.setModal(True)
   dialog.showFullScreen()
@@ -990,7 +1058,7 @@ class Window(QMainWindow):
   progress.setAutoReset(False)
   errors=[]
   saved=0
-  jobs=batch_convert(paths,Path(folder),self.read_image,fmt,self.codec.currentText(),self.mips.isChecked(),self.keepalpha.isChecked())
+  jobs=batch_convert(paths,Path(folder),self.read_image,fmt,self.output_codec(),self.mips.isChecked(),self.keepalpha.isChecked(),self.steps)
   for i,path in enumerate(paths):
    progress.setLabelText(f"{i+1} / {len(paths)}  •  {path.name}")
    progress.setValue(i)
@@ -1071,6 +1139,7 @@ class Window(QMainWindow):
    self.path=p
    self.levels[p]=self.level=level
    self.show_document(p)
+   self.steps=0
    self.im,self.meta=im,meta
    self.original=im.copy()
    self.mask,value,invert,self.before_ai,self.zoom,self.alpha_mode=self.edits.pop((p,level),(None,100,False,None,1,False))
@@ -1159,7 +1228,54 @@ class Window(QMainWindow):
   self.change_alpha()
   self.status.setText("УДАЛЕНИЕ ФОНА ОТМЕНЕНО")
 
+ def check_update(self):
+  if self.update_job or self.job:return
+  if not getattr(sys,"frozen",False) or sys.platform!="win32":
+   QMessageBox.information(self,"Обновление","Обновление доступно в EXE для Windows.")
+   return
+  self.update_btn.setText("Проверка…")
+  self.update_btn.setEnabled(False)
+  self.status.setText("Проверка версии и загрузка обновления…")
+  self.update_job=UpdateJob(self)
+  self.update_job.finished.connect(self.finish_update)
+  self.update_job.start()
+
+ def finish_update(self):
+  job=self.update_job
+  job.deleteLater()
+  self.update_job=None
+  self.update_btn.setEnabled(True)
+  self.update_btn.setText("Обновить")
+  if job.error:
+   self.status.setText("Обновление не установлено")
+   QMessageBox.warning(self,"Обновление",job.error)
+   return
+  if not job.release:
+   self.status.setText("Установлена последняя версия "+win.VERSION)
+   QMessageBox.information(self,"Обновление",self.status.text())
+   return
+  self.status.setText("Загружено "+job.release[0])
+  try:
+   if self.job:
+    QMessageBox.information(self,"Обновление","Повторите обновление после обработки изображения.")
+    return
+   msg=f"Установить {job.release[0]} и перезапустить программу? Несохранённые правки будут потеряны. Резервная копия EXE останется рядом с программой."
+   if QMessageBox.question(self,"Обновление",msg,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+    self.status.setText("Обновление отменено")
+    return
+   win.launch_swap(Path(sys.executable),job.staged,job.release[3],os.getpid())
+   job.staged=None
+   self.close()
+   QApplication.quit()
+  except OSError as exc:QMessageBox.warning(self,"Обновление",str(exc))
+  finally:
+   if job.staged:shutil.rmtree(job.staged.parent,ignore_errors=True)
+
  def closeEvent(self,event):
+  if self.update_job:
+   self.status.setText("Дождитесь окончания проверки обновления")
+   event.ignore()
+   return
   if self.job is not None:
    event.ignore()
    return
@@ -1206,16 +1322,36 @@ class Window(QMainWindow):
   self.im.putalpha(mask.point(lambda a:round((255-a if invert else a)*v/100)))
   self.invalidate()
 
+ def output_codec(self):
+  return (self.blp_codec if self.format.currentText()=="BLP1" else self.codec).currentText()
+
+ def scale_output(self,step):
+  if self.im is None:return
+  steps=self.steps+step if step else 0
+  if step<0 and max(self.im.size)*2**self.steps<2:return
+  w,h=(max(1,int(side*2**steps)) for side in self.im.size)
+  if step>0 and (max(w,h)>16384 or w*h>67108864):
+   self.status.setText("Достигнут предел размера экспорта")
+   return
+  self.steps=steps
+  self.invalidate()
+
  def encoded(self):
   if self.payload is None:
-   self.payload=encode(self.im,self.format.currentText(),self.codec.currentText(),self.mips.isChecked(),self.keepalpha.isChecked())
+   self.payload=encode(resize_output(self.im,self.steps),self.format.currentText(),self.output_codec(),self.mips.isChecked(),self.keepalpha.isChecked())
   return self.payload
 
  def invalidate(self,*args):
   self.payload=self.result=None
   compressed=self.format.currentText()!="PNG"
   self.comparison.setVisible(compressed and self.im is not None and not self.preview.mode)
-  self.codec.setVisible(compressed)
+  blp=self.format.currentText()=="BLP1"
+  self.codec.setVisible(compressed and not blp)
+  self.blp_codec.setVisible(blp)
+  if self.im is not None:
+   w,h=(max(1,int(side*2**self.steps)) for side in self.im.size)
+   self.output_size.setText(f"На выходе   {w} × {h} пикс.")
+  else:self.output_size.setText("Размер текстуры при экспорте")
   self.mips.setVisible(compressed)
   self.codec.setEnabled(compressed)
   self.mips.setEnabled(compressed)
@@ -1228,7 +1364,9 @@ class Window(QMainWindow):
   im=self.im
   if self.compare.isChecked():
    try:
-    if self.result is None:self.result=decode(self.encoded())[0]
+    if self.result is None:
+     self.result=decode(self.encoded())[0]
+     if self.result.size!=im.size:self.result=self.result.resize(im.size,Image.Resampling.LANCZOS)
     split=round(im.width*self.divider.value()/100)
     im=im.copy()
     im.paste(self.result.crop((split,0,im.width,im.height)),(split,0))
@@ -1263,7 +1401,7 @@ class Window(QMainWindow):
  def convert(self):
   if self.im is None:return
   fmt=self.format.currentText()
-  ext={"PNG":"png","DDS":"dds","BLP2":"blp"}[fmt]
+  ext={"PNG":"png","BLP1":"blp","DDS":"dds","BLP2":"blp"}[fmt]
   f,_=QFileDialog.getSaveFileName(self,"Конвертация",self.path.stem+"_out."+ext,f"{fmt} (*.{ext})")
   if not f:return
   try:
@@ -1280,7 +1418,7 @@ class Window(QMainWindow):
   f,_=QFileDialog.getSaveFileName(self,"Экспорт PNG",self.path.stem+".png","PNG (*.png)")
   if not f:return
   try:
-   Path(f).write_bytes(encode(self.im,"PNG",None,False,self.keepalpha.isChecked()))
+   Path(f).write_bytes(encode(resize_output(self.im,self.steps),"PNG",None,False,self.keepalpha.isChecked()))
    self.status.setText("PNG ЭКСПОРТИРОВАН")
   except OSError as exc:QMessageBox.warning(self,"Экспорт PNG",str(exc))
 STYLE="""
@@ -1340,5 +1478,16 @@ QToolButton::menu-arrow {subcontrol-position:center right;right:5px}
 QComboBox QAbstractItemView {selection-background-color:#305478;padding:4px}
 """
 def main():
- app=QApplication(sys.argv); app.setStyle("Fusion"); w=Window(); w.show(); sys.exit(app.exec())
+ app=QApplication(sys.argv[:1])
+ app.setStyle("Fusion")
+ w=Window()
+ w.setWindowTitle("BLP Laboratory "+win.VERSION+" — Glass Edition")
+ w.show()
+ if sys.platform=="win32" and getattr(sys,"frozen",False):
+  try:win.register(Path(sys.executable))
+  except OSError as exc:w.status.setText("Открыть с помощью • "+str(exc))
+ for arg in sys.argv[1:]:
+  path=Path(arg)
+  if path.is_file() and path.suffix.lower() in (*EXT,".w3x",".w3m"):w.add(path)
+ sys.exit(app.exec())
 if __name__=="__main__":main()

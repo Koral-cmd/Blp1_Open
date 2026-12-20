@@ -18,6 +18,65 @@ from textures import decode, encode
 
 
 class TextureTests(unittest.TestCase):
+    def test_blp1_export(self):
+        from textures import batch_convert
+        src=Image.new("RGBA",(17,9),(210,50,90,77))
+        src.putpixel((0,0),(50,255,170,0))
+        for codec in ("Палитра","JPEG"):
+            data=encode(src,"BLP1",codec)
+            self.assertEqual(data[:4],b"BLP1")
+            for level,size in enumerate([(17,9),(8,4),(4,2),(2,1),(1,1)]):
+                image,meta=decode(data,level)
+                self.assertEqual(image.size,size)
+                self.assertEqual(meta["mips"],5)
+                if level==0:
+                    if codec=="Палитра":self.assertEqual(image.tobytes(),src.tobytes())
+                    for v,ref in zip(image.getpixel((14,6)),(210,50,90,77)):
+                        self.assertLessEqual(abs(v-ref),3)
+            image,meta=decode(encode(src,"BLP1",codec,False,False))
+            self.assertEqual(meta["mips"],1)
+            self.assertEqual(image.getchannel("A").getextrema(),(255,255))
+            with tempfile.TemporaryDirectory() as tmp:
+                jobs=batch_convert([Path("file.png")],Path(tmp),lambda p:(src,{}),"BLP1",codec,True,True,1)
+                _,path,error=next(jobs)
+                self.assertIsNone(error)
+                self.assertEqual(path.suffix,".blp")
+                self.assertEqual(decode(path.read_bytes())[0].size,(34,18))
+
+    def test_blp1_controls(self):
+        from PySide6.QtWidgets import QPushButton
+        app=QApplication.instance() or QApplication([])
+        gui=runpy.run_path(str(GUI/"blp_laboratory.pyw"))
+        w=gui["Window"]()
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/"source.png"
+            dst=Path(tmp)/"target.blp"
+            Image.new("RGBA",(128,64),"orange").save(src)
+            w.add(src)
+            w.show()
+            w.format.setCurrentText("BLP1")
+            app.processEvents()
+            self.assertTrue(w.blp_codec.isVisible())
+            self.assertFalse(w.codec.isVisible())
+            def click(label):
+                next(b for b in w.findChildren(QPushButton) if b.text()==label and b.isVisible()).click()
+            click("+")
+            self.assertEqual(w.zoom,1.25)
+            click("−")
+            self.assertEqual(w.zoom,1)
+            click("÷2")
+            w.compare.setChecked(True)
+            self.assertEqual(w.im.size,(128,64))
+            with patch.object(QFileDialog,"getSaveFileName",return_value=(str(dst),"")):
+                w.convert()
+            self.assertEqual(decode(dst.read_bytes())[0].size,(64,32))
+            click("×2")
+            click("×2")
+            self.assertEqual(decode(w.encoded())[0].size,(256,128))
+            click("Исходный")
+            self.assertEqual(decode(w.encoded())[0].size,(128,64))
+        w.close()
+
     def test_roundtrip(self):
         for fmt in ("BLP2", "DDS"):
             for codec, alpha in (("DXT1", 0), ("DXT3", 68), ("DXT5", 70)):

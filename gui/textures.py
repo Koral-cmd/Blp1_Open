@@ -63,10 +63,62 @@ def fix_alpha(blocks, im, codec):
     return out
 
 
+def encode_blp1(im, codec, mips, alpha):
+    """Write a BLP1 mip chain with one shared palette or JPEG header."""
+    w,h=im.size
+    if max(w,h)>32768 or w*h>67108864:
+        raise ValueError("Слишком большая текстура BLP1")
+    count=max(w,h).bit_length() if mips else 1
+    jpeg=codec=="JPEG"
+    if not jpeg and codec!="Палитра":
+        raise ValueError("Выберите Палитра или JPEG для BLP1")
+    out=bytearray(156)
+    struct.pack_into("<4s6I",out,0,b"BLP1",int(not jpeg),8 if alpha else 0,
+                     w,h,4 if alpha else 5,int(count>1))
+    if not jpeg:
+        indexed=im.convert("RGB").quantize(256)
+        palette=bytes(indexed.getpalette()).ljust(768,b"\0")
+        for j in range(0,768,3):
+            out.extend(palette[j:j+3][::-1]+b"\0")
+    for level in range(count):
+        if level:
+            im=im.resize((max(1,w>>level),max(1,h>>level)),Image.Resampling.LANCZOS)
+        if jpeg:
+            # Pillow complements CMYK when writing. Store raw BGRA components.
+            from PIL import ImageChops
+            r,g,b,a=im.split()
+            stream=BytesIO()
+            Image.merge("CMYK",tuple(ImageChops.invert(ch) for ch in (b,g,r,a))).save(
+                stream,"JPEG",quality=95,subsampling=0)
+            data=stream.getvalue()
+            if level==0:
+                out.extend(struct.pack("<I",2)+data[:2])
+            data=data[2:]
+        else:
+            if level:
+                indexed=im.convert("RGB").quantize(palette=indexed,dither=Image.Dither.NONE)
+            data=indexed.tobytes()
+            if alpha:data+=im.getchannel("A").tobytes()
+        put(out,28+4*level,len(out))
+        put(out,92+4*level,len(data))
+        out.extend(data)
+    return bytes(out)
+
+
+def resize_output(image, steps):
+    if not steps:return image
+    size=tuple(max(1,int(side*2**steps)) for side in image.size)
+    if max(size)>16384 or size[0]*size[1]>67108864:
+        raise ValueError("Слишком большой размер экспорта")
+    return image.resize(size,Image.Resampling.LANCZOS)
+
+
 def encode(image, fmt, codec, mips=True, alpha=True):
     im = image.convert("RGBA")
     if not alpha:
         im.putalpha(255)
+    if fmt == "BLP1":
+        return encode_blp1(im,codec,mips,alpha)
     if fmt == "PNG":
         buf = BytesIO()
         (im if alpha else im.convert("RGB")).save(buf, "PNG")
@@ -102,6 +154,9 @@ def encode(image, fmt, codec, mips=True, alpha=True):
 
 def decode(data, level=0):
     magic = data[:4]
+    if magic == b"BLP1":
+        from warcraft import decode_blp
+        return decode_blp(data,level)
     if magic == b"BLP2":
         if len(data) < 148 or uint(data, 4) != 1:
             raise ValueError("Некорректный заголовок BLP2")
@@ -171,13 +226,13 @@ def decode(data, level=0):
     return im, dict(format=fmt, width=w, height=h, mips=count, alpha=depth)
 
 
-def batch_convert(paths, folder, reader, fmt, codec, mips, alpha):
+def batch_convert(paths, folder, reader, fmt, codec, mips, alpha, steps=0):
     """Yield per-file results, reserving unique names even for duplicate stems."""
-    suffix = {"BLP2": ".blp", "DDS": ".dds", "PNG": ".png"}[fmt]
+    suffix = {"BLP1": ".blp", "BLP2": ".blp", "DDS": ".dds", "PNG": ".png"}[fmt]
     for path in paths:
         try:
             image, _ = reader(path)
-            data = encode(image, fmt, codec, mips, alpha)
+            data = encode(resize_output(image,steps), fmt, codec, mips, alpha)
             index = 1
             while True:
                 stem = path.stem if index == 1 else f"{path.stem}_{index}"

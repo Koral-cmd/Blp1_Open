@@ -21,6 +21,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           Set-Location dist
-          $hash = (Get-FileHash BLP-Laboratory.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  BLP-Laboratory.exe" | Set-Content SHA256SUMS.txt -Encoding ascii
-          gh release create $env:GITHUB_REF_NAME --verify-tag --title "BLP Laboratory $env:GITHUB_REF_NAME — Поиск имён в W3X и W3M" --notes-file ../RELEASE_RU.md BLP-Laboratory.exe SHA256SUMS.txt
+          Compress-Archive -LiteralPath BLP-Laboratory.exe -DestinationPath BLP-Laboratory.zip -CompressionLevel NoCompression
+          Get-FileHash BLP-Laboratory.exe,BLP-Laboratory.zip -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"
+          } | Set-Content SHA256SUMS.txt -Encoding ascii
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title "BLP Laboratory $env:GITHUB_REF_NAME — BLP1, масштаб и обновления" --notes-file ../RELEASE_RU.md BLP-Laboratory.exe BLP-Laboratory.zip SHA256SUMS.txt
